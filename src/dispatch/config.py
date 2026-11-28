@@ -49,6 +49,18 @@ class Settings(BaseSettings):
     # missing key fails startup instead of failing on the first real call.
     groq_api_key: SecretStr | None = Field(default=None)
     gemini_api_key: SecretStr | None = Field(default=None)
+    # One HTTP call hanging must not hang its caller forever — same
+    # reasoning as db_command_timeout_seconds (docs/adr/0007).
+    llm_request_timeout_seconds: float = 20.0
+    # Deliberately no hardcoded default: both providers deprecate/retire
+    # model names often (confirmed while building this module — several
+    # "obvious" model names were already retired), and a stale hardcoded
+    # default would fail in a way that looks like our code is broken
+    # rather than "the model name is outdated". Check
+    # console.groq.com/docs/models and ai.google.dev/gemini-api/docs/models
+    # for current names, or query each provider's /models listing endpoint.
+    groq_fast_model: str | None = None
+    gemini_fast_model: str | None = None
 
     # --- Database (M1) ---
     # Table-OWNER connection. Used only by Alembic (DDL, RLS policy
