@@ -1,0 +1,302 @@
+"""SQLAlchemy 2.0 ORM models for the dispatcher's schema.
+
+Conventions (see docs/adr/0003):
+- Every tenant-owned table inherits `TenantScoped`, which adds `tenant_id`.
+  A table with no owning tenant (e.g. a future shared equipment catalog)
+  does NOT inherit it — forcing tenant_id onto shared reference data would
+  be the wrong model, not an oversight.
+- Primary keys are UUIDs, generated in the database (`server_default`), not
+  in Python — so a half-written INSERT can't produce a usable row with no
+  id, and IDs aren't guessable/sequential.
+- `created_at`/`updated_at` on every table: without them, "when did this
+  actually happen" debugging questions have no answer after the fact.
+- This module intentionally defines tables only. Row-Level Security policies
+  are schema objects, not something SQLAlchemy's ORM layer expresses — they
+  live in the Alembic migration (T4), applied with raw SQL.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import ForeignKey, Numeric, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    """Shared declarative base for every model in this module."""
+
+
+class TimestampMixin:
+    """created_at/updated_at, set by the database — not by application code,
+    which could be wrong about the server's clock or skip setting it.
+    """
+
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class TenantScoped:
+    """Mixin for any table that belongs to exactly one tenant.
+
+    `tenant_id` has no ForeignKey here deliberately — it's added per-model
+    below alongside that model's own FK target, so every tenant-owned table
+    still gets a real `REFERENCES tenants(id)` constraint, not a bare column.
+    """
+
+    tenant_id: Mapped[uuid.UUID]
+
+
+class Tenant(Base, TimestampMixin):
+    """A trade business (HVAC/plumbing company) using the dispatcher."""
+
+    __tablename__ = "tenants"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    name: Mapped[str]
+    timezone: Mapped[str] = mapped_column(default="UTC")
+
+
+class User(Base, TimestampMixin, TenantScoped):
+    """An operator who logs into the dashboard and approves high-impact
+    actions (M4's HITL gate). Not the same as Customer — this is the trade
+    business's own staff, not the people who call in.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    email: Mapped[str]
+    full_name: Mapped[str | None]
+    role: Mapped[str] = mapped_column(default="operator")  # operator|admin
+
+    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),)
+
+
+class Customer(Base, TimestampMixin, TenantScoped):
+    """An end customer who calls in. Scoped to the tenant that served them —
+    the same phone number calling two different trade businesses is two
+    separate Customer rows, because each tenant's CRM data is its own.
+    """
+
+    __tablename__ = "customers"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    phone_number: Mapped[str]
+    full_name: Mapped[str | None]
+
+    properties: Mapped[list[Property]] = relationship(back_populates="customer")
+
+    __table_args__ = (
+        # A phone number is unique *within* a tenant, not globally — two
+        # different trade businesses can each have a customer at the same
+        # number, and that must not collide.
+        UniqueConstraint("tenant_id", "phone_number", name="uq_customer_tenant_phone"),
+    )
+
+
+class Property(Base, TimestampMixin, TenantScoped):
+    """A service address belonging to a customer."""
+
+    __tablename__ = "properties"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    customer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("customers.id"), nullable=False)
+    address_line1: Mapped[str]
+    city: Mapped[str]
+    state: Mapped[str]
+    postal_code: Mapped[str]
+
+    customer: Mapped[Customer] = relationship(back_populates="properties")
+    equipment: Mapped[list[Equipment]] = relationship(back_populates="property")
+
+
+class Equipment(Base, TimestampMixin, TenantScoped):
+    """A piece of equipment (furnace, water heater, ...) at a property.
+    Linked to manuals/documents in M3's knowledge layer by `equipment_type`.
+    """
+
+    __tablename__ = "equipment"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    property_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("properties.id"), nullable=False)
+    equipment_type: Mapped[str]  # e.g. "furnace", "water_heater"
+    manufacturer: Mapped[str | None]
+    model_number: Mapped[str | None]
+    install_year: Mapped[int | None]
+
+    property: Mapped[Property] = relationship(back_populates="equipment")
+
+
+class Technician(Base, TimestampMixin, TenantScoped):
+    """A technician who can be dispatched. `skills` and `service_zones` are
+    JSONB (small, unstructured, read as a whole, not individually queried/
+    indexed) rather than separate join tables — the right call for data this
+    shape; if we ever need to query "which techs know skill X" efficiently,
+    that's the trigger to normalize it into a join table instead.
+    """
+
+    __tablename__ = "technicians"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    full_name: Mapped[str]
+    skills: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    service_zones: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class AvailabilitySlot(Base, TimestampMixin, TenantScoped):
+    """A bookable time window for one technician. Booking a slot is an
+    idempotent, tenant-scoped operation handled in M4 — this table just
+    records the fact of the slot and whether it's taken.
+    """
+
+    __tablename__ = "availability_slots"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("technicians.id"), nullable=False)
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    is_booked: Mapped[bool] = mapped_column(default=False)
+
+
+class PriceBookItem(Base, TimestampMixin, TenantScoped):
+    """One line item in a tenant's price book — real business-sensitive data,
+    which is exactly the kind of row RLS must never let another tenant read.
+    """
+
+    __tablename__ = "price_book_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    sku: Mapped[str]
+    description: Mapped[str]
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+
+
+class Call(Base, TimestampMixin, TenantScoped):
+    """One phone call / voice session. `call_turns` holds each utterance;
+    this row is the call-level record the agent graph (M4) attaches to.
+    """
+
+    __tablename__ = "calls"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    customer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("customers.id"))
+    status: Mapped[str] = mapped_column(default="in_progress")  # in_progress|completed|dropped
+
+    turns: Mapped[list[CallTurn]] = relationship(
+        back_populates="call", order_by="CallTurn.turn_index"
+    )
+
+
+class CallTurn(Base, TimestampMixin, TenantScoped):
+    """One turn of a call. `content` holds the (redacted/summarized, per M7)
+    text of that turn — raw transcripts are DB rows behind tenant-scoped
+    access, never logged (see docs/adr/0002).
+    """
+
+    __tablename__ = "call_turns"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    call_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("calls.id"), nullable=False)
+    turn_index: Mapped[int]
+    role: Mapped[str]  # "caller" | "agent"
+    content: Mapped[str]
+
+    call: Mapped[Call] = relationship(back_populates="turns")
+
+    __table_args__ = (UniqueConstraint("call_id", "turn_index", name="uq_call_turn_index"),)
+
+
+class Job(Base, TimestampMixin, TenantScoped):
+    """A service job created from a call: the diagnosed issue and quote,
+    before it becomes a confirmed Booking.
+    """
+
+    __tablename__ = "jobs"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    call_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("calls.id"), nullable=False)
+    property_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("properties.id"), nullable=False)
+    diagnosis_summary: Mapped[str | None]
+    quoted_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    status: Mapped[str] = mapped_column(default="draft")  # draft|quoted|booked|cancelled
+
+
+class Booking(Base, TimestampMixin, TenantScoped):
+    """A confirmed technician dispatch for a job. `idempotency_key` is what
+    makes "book this job" safe to retry: a network timeout followed by a
+    client retry must create at most one Booking, never two double-dispatches.
+    Enforced with a unique constraint, not just app-level checking, for the
+    same reason RLS enforces tenancy at the DB layer (see docs/adr/0003).
+    """
+
+    __tablename__ = "bookings"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id"), nullable=False)
+    technician_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("technicians.id"), nullable=False)
+    slot_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("availability_slots.id"), nullable=False)
+    idempotency_key: Mapped[str]
+    status: Mapped[str] = mapped_column(default="confirmed")  # confirmed|cancelled
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_booking_idempotency"),
+    )
+
+
+class Approval(Base, TimestampMixin, TenantScoped):
+    """A human-in-the-loop approval gate (M4): emergency dispatch, a discount,
+    anything high-impact enough to need sign-off before the agent acts on it.
+    """
+
+    __tablename__ = "approvals"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id"), nullable=False)
+    kind: Mapped[str]  # "emergency_dispatch" | "discount" | ...
+    payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(default="pending")  # pending|approved|rejected
+    decided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    decided_at: Mapped[datetime | None]

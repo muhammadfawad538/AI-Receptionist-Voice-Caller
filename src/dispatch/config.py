@@ -51,7 +51,19 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(default=None)
 
     # --- Database (M1) ---
+    # Table-OWNER connection. Used only by Alembic (DDL, RLS policy
+    # management needs ownership privileges). The running app must NOT use
+    # this one — see app_database_url below and docs/adr/0005.
     database_url: SecretStr | None = Field(default=None)
+    # Least-privilege app connection (a role without BYPASSRLS). This is
+    # what the running app and RLS-dependent tests connect with.
+    app_database_url: SecretStr | None = Field(default=None)
+    # Default True: many home networks advertise IPv6 (DNS AAAA records)
+    # that isn't actually routable, and asyncio has no Happy-Eyeballs
+    # fallback, so a black-holed IPv6 address burns the full connect
+    # timeout before IPv4 is ever tried. See docs/adr/0004. Set False on a
+    # deployment platform with working IPv6.
+    force_ipv4_dns: bool = True
 
 
 @lru_cache
