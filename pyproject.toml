@@ -1,0 +1,68 @@
+[project]
+name = "dispatch"
+version = "0.1.0"
+description = "Voice AI dispatcher for home-services businesses: diagnose, quote, book, with human approval gates."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dispatch"]
+
+# ---------- Ruff: linter + formatter ----------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "B",        # bugbear: likely bugs
+  "UP",       # pyupgrade: modern syntax
+  "S",        # bandit: security
+  "ASYNC",    # async pitfalls (blocking calls in async code)
+  "RUF",
+  "SIM",
+  "PL",       # pylint subset
+]
+ignore = ["PLR0913"]  # many-arguments: config/DTO constructors legitimately have many
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004"]  # asserts and magic numbers are fine in tests
+
+# ---------- Mypy: strict typing ----------
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+# ---------- Pytest ----------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+  "integration: needs real external services (DB, providers)",
+  "eval: runs evaluation suites against real models",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
