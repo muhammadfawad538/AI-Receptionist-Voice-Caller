@@ -28,5 +28,16 @@ delete the "answer" and re-derive it to check yourself.
 3. **Why does the router take a task type, not a model name, from call sites?**
    Answer: if call sites hardcode model names, changing providers or re-balancing cost/quality later means editing every call site again — exactly the coupling problem this whole module exists to avoid. A task type is a stable, meaningful label ("intent_classification", "diagnosis_drafting") that the router maps to a model *once*, centrally — so swapping Groq's model, adding a new provider, or reacting to a rate limit is a one-line change in the router, not a grep-and-replace across the codebase.
 
+## M3 — Knowledge Layer
+
+1. **Why does pure dense-vector search miss an exact code like "E4"?**
+   Answer: embedding models represent meaning, not exact tokens — "E4" has no special semantic weight distinguishing it from surrounding text, so a chunk's embedding doesn't reliably sit close to a query embedding just because they share that exact substring. Postgres full-text search (the keyword half of hybrid search) ranks on exact term matches via `tsvector`/`ts_rank`, so it catches the code directly regardless of semantic similarity.
+
+2. **What does chunk overlap prevent, and what does a very large overlap cost?**
+   Answer: it prevents a critical instruction from being split across a chunk boundary so that retrieving only one of the two chunks gives an incomplete (possibly dangerous, e.g. a safety step) instruction. The cost of very large overlap is redundant storage and more near-duplicate chunks competing in search results, diluting the effective set of distinct candidates the hybrid search and reranker have to work with.
+
+3. **Two chunks contradict (v3 manual vs. v4 addendum) — what's the right behavior?**
+   Answer: prefer the chunk from the document with the later effective/version date, using document metadata explicitly, not vector-similarity score — similarity score reflects how well a chunk matches the QUERY's wording, not which document is more current. Ideally the conflict itself is also surfaced (e.g. both citations shown, or the older one filtered out by a version-aware query) rather than silently resolved as if there was never a conflict.
+
 ---
 *(Append the next module's deferred questions below as they come up.)*

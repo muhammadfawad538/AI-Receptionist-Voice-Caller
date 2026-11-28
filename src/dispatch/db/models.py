@@ -18,12 +18,19 @@ Conventions (see docs/adr/0003):
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import ForeignKey, Numeric, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import Computed, ForeignKey, Index, Numeric, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+# Confirmed live against both pgvector (0.8.7 on our Neon instance) and
+# Gemini's gemini-embedding-001 (see docs/adr/0009): the model's default
+# output is 3072 dimensions, too large to index comfortably with pgvector's
+# HNSW limits, so we request this smaller size via the API call instead.
+EMBEDDING_DIMENSIONS = 768
 
 
 class Base(DeclarativeBase):
@@ -78,7 +85,10 @@ class User(Base, TimestampMixin, TenantScoped):
     full_name: Mapped[str | None]
     role: Mapped[str] = mapped_column(default="operator")  # operator|admin
 
-    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
+        Index("ix_users_tenant_id", "tenant_id"),
+    )
 
 
 class Customer(Base, TimestampMixin, TenantScoped):
@@ -103,6 +113,7 @@ class Customer(Base, TimestampMixin, TenantScoped):
         # different trade businesses can each have a customer at the same
         # number, and that must not collide.
         UniqueConstraint("tenant_id", "phone_number", name="uq_customer_tenant_phone"),
+        Index("ix_customers_tenant_id", "tenant_id"),
     )
 
 
@@ -124,6 +135,8 @@ class Property(Base, TimestampMixin, TenantScoped):
     customer: Mapped[Customer] = relationship(back_populates="properties")
     equipment: Mapped[list[Equipment]] = relationship(back_populates="property")
 
+    __table_args__ = (Index("ix_properties_tenant_id", "tenant_id"),)
+
 
 class Equipment(Base, TimestampMixin, TenantScoped):
     """A piece of equipment (furnace, water heater, ...) at a property.
@@ -143,6 +156,8 @@ class Equipment(Base, TimestampMixin, TenantScoped):
     install_year: Mapped[int | None]
 
     property: Mapped[Property] = relationship(back_populates="equipment")
+
+    __table_args__ = (Index("ix_equipment_tenant_id", "tenant_id"),)
 
 
 class Technician(Base, TimestampMixin, TenantScoped):
@@ -164,6 +179,8 @@ class Technician(Base, TimestampMixin, TenantScoped):
     service_zones: Mapped[list[str]] = mapped_column(JSONB, default=list)
     is_active: Mapped[bool] = mapped_column(default=True)
 
+    __table_args__ = (Index("ix_technicians_tenant_id", "tenant_id"),)
+
 
 class AvailabilitySlot(Base, TimestampMixin, TenantScoped):
     """A bookable time window for one technician. Booking a slot is an
@@ -182,6 +199,8 @@ class AvailabilitySlot(Base, TimestampMixin, TenantScoped):
     ends_at: Mapped[datetime]
     is_booked: Mapped[bool] = mapped_column(default=False)
 
+    __table_args__ = (Index("ix_availability_slots_tenant_id", "tenant_id"),)
+
 
 class PriceBookItem(Base, TimestampMixin, TenantScoped):
     """One line item in a tenant's price book — real business-sensitive data,
@@ -197,6 +216,8 @@ class PriceBookItem(Base, TimestampMixin, TenantScoped):
     sku: Mapped[str]
     description: Mapped[str]
     unit_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+
+    __table_args__ = (Index("ix_price_book_items_tenant_id", "tenant_id"),)
 
 
 class Call(Base, TimestampMixin, TenantScoped):
@@ -216,6 +237,8 @@ class Call(Base, TimestampMixin, TenantScoped):
     turns: Mapped[list[CallTurn]] = relationship(
         back_populates="call", order_by="CallTurn.turn_index"
     )
+
+    __table_args__ = (Index("ix_calls_tenant_id", "tenant_id"),)
 
 
 class CallTurn(Base, TimestampMixin, TenantScoped):
@@ -237,7 +260,10 @@ class CallTurn(Base, TimestampMixin, TenantScoped):
 
     call: Mapped[Call] = relationship(back_populates="turns")
 
-    __table_args__ = (UniqueConstraint("call_id", "turn_index", name="uq_call_turn_index"),)
+    __table_args__ = (
+        UniqueConstraint("call_id", "turn_index", name="uq_call_turn_index"),
+        Index("ix_call_turns_tenant_id", "tenant_id"),
+    )
 
 
 class Job(Base, TimestampMixin, TenantScoped):
@@ -256,6 +282,8 @@ class Job(Base, TimestampMixin, TenantScoped):
     diagnosis_summary: Mapped[str | None]
     quoted_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     status: Mapped[str] = mapped_column(default="draft")  # draft|quoted|booked|cancelled
+
+    __table_args__ = (Index("ix_jobs_tenant_id", "tenant_id"),)
 
 
 class Booking(Base, TimestampMixin, TenantScoped):
@@ -280,6 +308,7 @@ class Booking(Base, TimestampMixin, TenantScoped):
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "idempotency_key", name="uq_booking_idempotency"),
+        Index("ix_bookings_tenant_id", "tenant_id"),
     )
 
 
@@ -300,3 +329,66 @@ class Approval(Base, TimestampMixin, TenantScoped):
     status: Mapped[str] = mapped_column(default="pending")  # pending|approved|rejected
     decided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     decided_at: Mapped[datetime | None]
+
+    __table_args__ = (Index("ix_approvals_tenant_id", "tenant_id"),)
+
+
+class Document(Base, TimestampMixin, TenantScoped):
+    """A source document (equipment manual, troubleshooting guide, price
+    book PDF, ...) ingested into the knowledge layer (M3). `version` and
+    `effective_date` exist specifically for stale/conflicting-document
+    resolution (docs/adr/0009) — when two chunks disagree, the system
+    prefers the one from the document with the later effective_date.
+    """
+
+    __tablename__ = "documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    title: Mapped[str]
+    doc_type: Mapped[str]  # "manual" | "troubleshooting_guide" | "price_book" | ...
+    equipment_type: Mapped[str | None]  # ties to Equipment.equipment_type, for filtering
+    source_url: Mapped[str | None]
+    version: Mapped[str]
+    effective_date: Mapped[date]
+
+    chunks: Mapped[list[Chunk]] = relationship(back_populates="document")
+
+    __table_args__ = (Index("ix_documents_tenant_id", "tenant_id"),)
+
+
+class Chunk(Base, TimestampMixin, TenantScoped):
+    """One retrievable passage of a Document. `embedding` is nullable
+    because a chunk exists (and is immediately full-text searchable) the
+    moment it's created by the chunker, before the embedding call — a
+    document with embedding failures partway through ingestion is still
+    partially searchable via full-text, not entirely broken.
+
+    `content_tsv` is a Postgres GENERATED column (computed by Postgres
+    itself from `content`, not by the application) — it can never drift
+    out of sync with the text it indexes.
+    """
+
+    __tablename__ = "chunks"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("documents.id"), nullable=False)
+    chunk_index: Mapped[int]
+    content: Mapped[str]
+    token_count: Mapped[int]
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    content_tsv: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('english', content)", persisted=True)
+    )
+
+    document: Mapped[Document] = relationship(back_populates="chunks")
+
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_index", name="uq_chunk_document_index"),
+        Index("ix_chunks_tenant_id", "tenant_id"),
+    )
