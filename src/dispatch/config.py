@@ -64,6 +64,17 @@ class Settings(BaseSettings):
     # timeout before IPv4 is ever tried. See docs/adr/0004. Set False on a
     # deployment platform with working IPv6.
     force_ipv4_dns: bool = True
+    # A single query hanging forever (lock contention, a stuck Neon
+    # compute) must not hang the request/health-check forever with it.
+    # asyncpg enforces this per-command. See docs/adr/0007.
+    db_command_timeout_seconds: float = 10.0
+    # Deliberately explicit, not left at SQLAlchemy's implicit defaults
+    # (pool_size=5, max_overflow=10) — a small, low-traffic demo on a free
+    # Postgres tier with its own connection cap should not silently grow a
+    # 15-connection pool per engine. Revisit once real concurrency (M4/M5)
+    # gives an actual number to size against.
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
 
 
 @lru_cache

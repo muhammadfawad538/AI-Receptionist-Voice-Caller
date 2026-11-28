@@ -117,7 +117,15 @@ def _build_engine(raw_url: str, settings: Settings) -> AsyncEngine:
     return create_async_engine(
         url,
         pool_pre_ping=True,  # survive Neon's scale-to-zero dropping idle connections
-        connect_args={"ssl": "require"},
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        connect_args={
+            "ssl": "require",
+            # asyncpg enforces this per command: a hung query fails after
+            # this many seconds instead of blocking the caller forever.
+            # See docs/adr/0007.
+            "command_timeout": settings.db_command_timeout_seconds,
+        },
     )
 
 

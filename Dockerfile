@@ -35,7 +35,11 @@ USER app
 
 EXPOSE 8000
 
+# /health/live, not /health/ready: Docker's own HEALTHCHECK deciding
+# whether to consider the container healthy should answer "is the process
+# up", not "is the database reachable" — a DB blip restarting the
+# container would make an outage worse, not better (see api/health.py).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')" || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')" || exit 1
 
 CMD ["uvicorn", "dispatch.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
