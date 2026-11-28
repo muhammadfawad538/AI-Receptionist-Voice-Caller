@@ -17,6 +17,8 @@ class TaskType(StrEnum):
     """
 
     CLASSIFY_CALL_INTENT = "classify_call_intent"
+    RERANK_CHUNKS = "rerank_chunks"
+    ANSWER_WITH_CITATIONS = "answer_with_citations"
 
 
 class ModelTier(StrEnum):
