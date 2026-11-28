@@ -204,8 +204,18 @@ async def test_hybrid_search_surfaces_both_the_semantic_and_exact_match(
     by_id = {r.chunk_id: r for r in results}
     assert by_id[chunk_ids["a"]].dense_rank is not None
     assert by_id[chunk_ids["b"]].fts_rank is not None
-    # chunk_c matches neither sense of the query and should not appear.
-    assert chunk_ids["c"] not in result_chunk_ids
+
+    # chunk_c matches neither sense of the query and must rank LAST — not
+    # necessarily be ABSENT. dense_search has no similarity threshold (a
+    # deliberate design choice: deprioritizing irrelevant results is
+    # RRF/reranking's job, not raw retrieval's), so with only 3 total
+    # chunks in this fixture, chunk_c still gets a (bad) dense rank and a
+    # nonzero RRF score. Found via review: the original version of this
+    # assertion ("chunk_c not in result_chunk_ids") baked in an incorrect
+    # assumption that retrieval hard-excludes irrelevant items, which it
+    # was never designed to do.
+    ranked_ids = [r.chunk_id for r in sorted(results, key=lambda r: r.rrf_score, reverse=True)]
+    assert ranked_ids[-1] == chunk_ids["c"]
 
 
 async def test_search_results_carry_document_metadata(
