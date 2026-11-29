@@ -158,6 +158,18 @@ async def _run_turn(
             await websocket.send_json(ResponseCancelledMessage(turn_id=turn_id).model_dump())
             raise
         except Exception:
+            # NOTE (found in M5 staff review, deferred to M7): logger.exception's
+            # automatic traceback/message formatting is NOT covered by
+            # observability.logging's _FORBIDDEN_KEYS guard — that only
+            # filters extra= keys, not the formatted exception text. This
+            # is the first call site where customer_question (raw caller
+            # speech) flows through CallState/state_snapshot, so a future
+            # schema mismatch surfacing as a ValidationError here (which
+            # embeds the offending value in its own message) could leak
+            # caller speech into a structured log around the existing PII
+            # guard. Real, content-aware redaction is M7's job; this is a
+            # latent risk today, not a confirmed leak, since no such
+            # mismatch currently occurs.
             logger.exception("turn_failed", extra={"turn_id": turn_id})
             await websocket.send_json(
                 ErrorMessage(message="Something went wrong on this turn.").model_dump()

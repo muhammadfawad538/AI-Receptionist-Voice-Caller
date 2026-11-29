@@ -244,3 +244,29 @@ async def test_a_real_turn_can_be_cancelled_mid_flight(
     cancelled_messages = [m for m in ws.sent if m["type"] == "response_cancelled"]
     assert len(cancelled_messages) == 1
     assert cancelled_messages[0]["turn_id"] == "turn-cancel"
+
+    # The empirical check the review flagged: asyncpg is known to leave a
+    # physical connection in a bad state when cancelled mid-query, and a
+    # poisoned connection returned to the shared pool would affect a
+    # LATER, UNRELATED call, not just this one. Running a full second
+    # real turn immediately afterward, through the SAME pool, is the
+    # actual proof — if cancellation corrupted a connection and it wasn't
+    # discarded, this is very likely to surface it (several real queries,
+    # a demo-sized pool with few connections to cycle through).
+    ws2 = _FakeWebSocket()
+    await _run_turn(
+        ws2,
+        session_factory,
+        gateway,
+        embedder,
+        call_id=uuid.uuid4(),
+        tenant_id=seeded.tenant_id,
+        property_id=seeded.property_id,
+        is_emergency=False,
+        transcript_text=_DIAGNOSTIC_QUESTION,
+        turn_id="turn-after-cancel",
+    )
+    error_messages = [m for m in ws2.sent if m["type"] == "error"]
+    done_messages = [m for m in ws2.sent if m["type"] == "response_done"]
+    assert not error_messages, error_messages
+    assert len(done_messages) == 1

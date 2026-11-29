@@ -150,6 +150,13 @@ class Gateway:
             except ProviderUnavailableError:
                 breaker.record_failure()
                 raise
+            # Deliberately NOT caught here: GeneratorExit/CancelledError
+            # from a caller abandoning this generator mid-stream (e.g. a
+            # caller-initiated barge-in — see docs/adr/0013). Recording
+            # neither success nor failure on the breaker in that case is
+            # the correct call, not a gap: a caller choosing to interrupt
+            # the agent says nothing about whether THIS provider is
+            # healthy, so penalizing it would be wrong.
             return
 
         raise AllProvidersExhaustedError(provider_errors)
