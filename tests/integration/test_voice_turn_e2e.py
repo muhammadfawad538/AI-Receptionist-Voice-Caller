@@ -161,6 +161,10 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]):
             await session.execute(text("DELETE FROM jobs WHERE tenant_id = :id"), params)
             await session.execute(text("DELETE FROM chunks WHERE tenant_id = :id"), params)
             await session.execute(text("DELETE FROM documents WHERE tenant_id = :id"), params)
+            # M6 (docs/adr/0014) made _run_turn actually write call_turns —
+            # a Call row now has real children there, so it must be
+            # deleted before calls to satisfy call_turns_call_id_fkey.
+            await session.execute(text("DELETE FROM call_turns WHERE tenant_id = :id"), params)
             await session.execute(text("DELETE FROM calls WHERE tenant_id = :id"), params)
             await session.execute(text("DELETE FROM properties WHERE tenant_id = :id"), params)
             await session.execute(text("DELETE FROM customers WHERE tenant_id = :id"), params)

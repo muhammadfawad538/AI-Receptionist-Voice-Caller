@@ -28,14 +28,26 @@ def _format_passages(candidates: list[SearchResult]) -> str:
     return "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
 
 
+_NO_CUSTOMER_CONTEXT = "(no history on file for this property)"
+
+
 async def answer_with_citations(
     gateway: Gateway,
     query_text: str,
     candidates: list[SearchResult],
+    *,
+    customer_context: str | None = None,
 ) -> tuple[GroundedAnswer, list[SearchResult]]:
     """Returns the grounded answer plus the actual `SearchResult`s it
     cited (resolved from `candidates` by index), so a caller gets real
     chunk/document data to show a user — not just raw indices.
+
+    `customer_context` (M6, docs/adr/0014) is the one place a returning
+    customer's prior history (see `memory.customer_memory`) reaches this
+    prompt — rendered as explicitly hedged background, never as a
+    citable passage or settled fact. Omitted (`None`), the prompt says
+    plainly that nothing is on file, which is just as informative to the
+    model as a real history would be.
 
     A hallucinated citation (an index outside `candidates`' range) gets
     one corrective retry — the same philosophy as every other
@@ -51,8 +63,10 @@ async def answer_with_citations(
     messages = [
         Message(
             role=Role.USER,
-            content=_registry.get("answer_with_citations", version=1).render(
-                query=query_text, passages=_format_passages(candidates)
+            content=_registry.get("answer_with_citations", version=2).render(
+                query=query_text,
+                passages=_format_passages(candidates),
+                customer_context=customer_context or _NO_CUSTOMER_CONTEXT,
             ),
         )
     ]

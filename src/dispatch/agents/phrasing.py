@@ -37,12 +37,26 @@ def _facts_for_prompt(state: CallState) -> str:
     return "\n".join(lines)
 
 
-def phrase_turn_response(gateway: Gateway, state: CallState) -> AsyncIterator[str]:
+_NO_PRIOR_TURNS = "(this is the first exchange of the call)"
+
+
+def phrase_turn_response(
+    gateway: Gateway, state: CallState, *, prior_turns_context: str | None = None
+) -> AsyncIterator[str]:
     """Streams the spoken-language response text, delta by delta — the
     caller (the WebSocket handler, T4) hands this straight to
     `chunk_into_sentences` (T2).
+
+    `prior_turns_context` (M6, docs/adr/0014) is `memory.summarization`'s
+    `build_call_context` output — most relevant for a call that's had
+    several invocations already (e.g. repeated turns during a long
+    approval wait), so the agent doesn't repeat itself identically or
+    sound like it has no memory of what was just said moments ago.
     """
-    prompt = _registry.get("phrase_turn_response", version=1).render(facts=_facts_for_prompt(state))
+    prompt = _registry.get("phrase_turn_response", version=2).render(
+        facts=_facts_for_prompt(state),
+        prior_turns=prior_turns_context or _NO_PRIOR_TURNS,
+    )
     return gateway.generate_stream(
         task_type=TaskType.PHRASE_TURN_RESPONSE,
         messages=[Message(role=Role.USER, content=prompt)],

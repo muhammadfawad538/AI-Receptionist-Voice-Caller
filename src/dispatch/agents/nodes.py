@@ -16,13 +16,15 @@ from datetime import UTC, datetime
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dispatch.agents.persistence import persist_call_state
 from dispatch.agents.schemas import NoMatchingPriceBookItemError, SelectedPriceBookItem
 from dispatch.agents.state import CallStage, CallState
-from dispatch.db.models import Call, Job
+from dispatch.db.models import Job
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
 from dispatch.llm.types import Message, Role
+from dispatch.memory.customer_memory import load_property_memory
 from dispatch.rag.answer import answer_with_citations
 from dispatch.rag.embeddings import EmbeddingProvider
 from dispatch.rag.rerank import rerank_candidates
@@ -51,15 +53,6 @@ class GraphInvariantError(Exception):
     """
 
 
-async def _persist(session: AsyncSession, state: CallState) -> None:
-    await session.execute(
-        update(Call)
-        .where(Call.id == state.call_id)
-        .values(state_snapshot=state.model_dump(mode="json"))
-    )
-    await session.flush()
-
-
 def _format_price_book(items: list[QuoteResult]) -> str:
     return "\n".join(f"- {item.sku}: {item.description} (${item.unit_price})" for item in items)
 
@@ -75,7 +68,7 @@ class CallNodes:
     async def greet(self, state: CallState) -> CallState:
         state.record_node_visit()
         state.stage = CallStage.DIAGNOSING
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state
 
     async def diagnose(self, state: CallState) -> CallState:
@@ -84,7 +77,7 @@ class CallNodes:
         if not state.customer_question or state.property_id is None:
             state.stage = CallStage.FAILED
             state.failure_reason = "missing customer_question or property_id"
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         state.record_llm_call()  # the embedding call: an external model call, same budget
@@ -96,14 +89,22 @@ class CallNodes:
         if not candidates:
             state.stage = CallStage.FAILED
             state.failure_reason = "no relevant diagnostic information found"
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         state.record_llm_call()
         reranked = await rerank_candidates(self._gateway, state.customer_question, candidates)
+
+        # Looked up BEFORE the answer is generated, not after (M6's own
+        # Step B lesson, docs/adr/0014) — so it can actually inform the
+        # diagnosis, not just annotate one already reached.
+        customer_context = await load_property_memory(
+            self._session, state.tenant_id, state.property_id
+        )
+
         state.record_llm_call()
         answer, _cited = await answer_with_citations(
-            self._gateway, state.customer_question, reranked
+            self._gateway, state.customer_question, reranked, customer_context=customer_context
         )
 
         job = Job(
@@ -119,7 +120,7 @@ class CallNodes:
         state.job_id = job.id
         state.diagnosis_summary = answer.answer
         state.stage = CallStage.QUOTING
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state
 
     async def quote(self, state: CallState) -> CallState:
@@ -131,7 +132,7 @@ class CallNodes:
         if not price_book:
             state.stage = CallStage.FAILED
             state.failure_reason = "no price book configured for this tenant"
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         state.record_llm_call()
@@ -163,7 +164,7 @@ class CallNodes:
         state.quoted_sku = quoted.sku
         state.quoted_amount = quoted.unit_price
         state.stage = CallStage.CHECKING_AVAILABILITY
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state
 
     async def check_availability_node(self, state: CallState) -> CallState:
@@ -176,7 +177,7 @@ class CallNodes:
         if not result.slots:
             state.stage = CallStage.FAILED
             state.failure_reason = "no technician availability found"
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         first_slot = result.slots[0]
@@ -185,7 +186,7 @@ class CallNodes:
         state.selected_technician_name = first_slot.technician_name
         state.selected_slot_starts_at = first_slot.starts_at
         state.stage = CallStage.AWAITING_APPROVAL if state.is_emergency else CallStage.BOOKING
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state
 
     async def await_approval(self, state: CallState) -> CallState:
@@ -207,7 +208,7 @@ class CallNodes:
                 ),
             )
             state.pending_approval_id = result.approval_id
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         decision = await get_approval_decision(
@@ -221,7 +222,7 @@ class CallNodes:
         # else: still pending — stage stays AWAITING_APPROVAL, this
         # invocation ends here and a later one resumes it (see graph.py's
         # start router).
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state
 
     async def book(self, state: CallState) -> CallState:
@@ -255,7 +256,7 @@ class CallNodes:
         except SlotAlreadyBookedError:
             state.stage = CallStage.FAILED
             state.failure_reason = "selected slot was taken before booking completed"
-            await _persist(self._session, state)
+            await persist_call_state(self._session, state)
             return state
 
         state.booking_id = booking.booking_id
@@ -264,5 +265,5 @@ class CallNodes:
             update(Job).where(Job.id == state.job_id).values(status="booked")
         )
         await self._session.flush()
-        await _persist(self._session, state)
+        await persist_call_state(self._session, state)
         return state

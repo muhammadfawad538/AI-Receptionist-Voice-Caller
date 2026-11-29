@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dispatch.agents.graph import build_call_graph
+from dispatch.agents.persistence import persist_call_state
 from dispatch.agents.phrasing import phrase_turn_response
 from dispatch.agents.state import CallState
 from dispatch.api.voice.sentence_chunker import chunk_into_sentences
@@ -34,6 +35,8 @@ from dispatch.api.ws.schemas import (
 from dispatch.db.models import Call
 from dispatch.db.tenant import tenant_session
 from dispatch.llm.gateway import Gateway
+from dispatch.memory.summarization import build_call_context
+from dispatch.memory.turns import AGENT_ROLE, CALLER_ROLE, record_call_turn
 from dispatch.observability.logging import log_context
 from dispatch.rag.embeddings import EmbeddingProvider
 
@@ -118,6 +121,15 @@ async def _run_turn(
                     is_emergency=is_emergency,
                     customer_question=transcript_text,
                 )
+                await record_call_turn(
+                    session,
+                    tenant_id=tenant_id,
+                    call_id=call_id,
+                    turn_index=state.next_turn_index,
+                    role=CALLER_ROLE,
+                    content=transcript_text,
+                )
+                state.next_turn_index += 1
                 graph = build_call_graph(session, gateway, embedder)
                 result = await graph.ainvoke(state)
             final_state = CallState.model_validate(result)
@@ -130,8 +142,16 @@ async def _run_turn(
                 },
             )
 
+            async with tenant_session(session_factory, tenant_id) as session:
+                prior_turns_context = await build_call_context(
+                    session, gateway, tenant_id=tenant_id, call_id=call_id
+                )
+
             first_chunk_logged = False
-            async for sentence in chunk_into_sentences(phrase_turn_response(gateway, final_state)):
+            spoken_sentences: list[str] = []
+            async for sentence in chunk_into_sentences(
+                phrase_turn_response(gateway, final_state, prior_turns_context=prior_turns_context)
+            ):
                 if not first_chunk_logged:
                     logger.info(
                         "first_response_chunk_ready",
@@ -141,11 +161,26 @@ async def _run_turn(
                         },
                     )
                     first_chunk_logged = True
+                spoken_sentences.append(sentence)
                 await websocket.send_json(
                     ResponseChunkMessage(turn_id=turn_id, text=sentence).model_dump()
                 )
 
             await websocket.send_json(ResponseDoneMessage(turn_id=turn_id).model_dump())
+
+            if spoken_sentences:
+                async with tenant_session(session_factory, tenant_id) as session:
+                    await record_call_turn(
+                        session,
+                        tenant_id=tenant_id,
+                        call_id=call_id,
+                        turn_index=final_state.next_turn_index,
+                        role=AGENT_ROLE,
+                        content=" ".join(spoken_sentences),
+                    )
+                    final_state.next_turn_index += 1
+                    await persist_call_state(session, final_state)
+
             logger.info(
                 "turn_completed",
                 extra={

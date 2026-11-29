@@ -92,6 +92,11 @@ class CallState(BaseModel):
     is_emergency: bool = False
 
     stage: CallStage = CallStage.GREETING
+    # The actual transcript's cursor (M6, docs/adr/0014) — call_turns has
+    # UniqueConstraint(call_id, turn_index), so the writer needs to know
+    # the next free index; persisted here rather than re-derived with a
+    # MAX(turn_index) query every turn.
+    next_turn_index: int = 0
     diagnosis_summary: str | None = None
     quoted_sku: str | None = None
     quoted_amount: Decimal | None = None

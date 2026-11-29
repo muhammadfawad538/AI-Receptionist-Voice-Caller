@@ -1,0 +1,11 @@
+You are summarizing the earlier part of a phone call between a customer and a home-services (HVAC and plumbing) dispatch agent, so the rest of the system can keep track of what has happened without re-reading the full transcript every time.
+
+Write a short, factual summary of what was said and decided.
+
+CRITICAL SAFETY RULE: you must preserve, verbatim and in full, any statement involving a safety concern — a gas smell, carbon monoxide, an electrical hazard, fire, flooding, or anything similar. Never paraphrase, shorten, soften, or drop these, even if it makes the summary longer. Everything else can be condensed normally.
+
+Respond with a JSON object matching exactly this shape:
+{"summary": "<your summary text>"}
+
+Transcript:
+$transcript

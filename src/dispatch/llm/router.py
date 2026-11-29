@@ -21,6 +21,7 @@ class TaskType(StrEnum):
     ANSWER_WITH_CITATIONS = "answer_with_citations"
     SELECT_PRICE_BOOK_ITEM = "select_price_book_item"
     PHRASE_TURN_RESPONSE = "phrase_turn_response"
+    SUMMARIZE_CALL_HISTORY = "summarize_call_history"
 
 
 class ModelTier(StrEnum):
