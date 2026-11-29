@@ -75,7 +75,7 @@ data/fixtures/    # versioned seed data (price book, technicians); data/raw is g
 | M3 | Knowledge layer (ingestion, hybrid search, rerank, citations) | ✅ Done |
 | M4 | Agent orchestration (LangGraph, tools, idempotency, HITL) | ✅ Done |
 | M5 | Real-time voice (WebSocket, streaming, barge-in, latency) | ✅ Done |
-| M6 | Memory & context (thread, long-term, summarization) | 🔵 |
+| M6 | Memory & context (thread, long-term, summarization) | ✅ Done |
 | M7 | Guardrails & security (injection, PII, least privilege) | ⬜ |
 | M8 | Evals & observability (Langfuse, eval suites, CI gate) | ⬜ |
 | M9 | Ship (dashboard, deploy, README, diagram, demo video) | ⬜ |
