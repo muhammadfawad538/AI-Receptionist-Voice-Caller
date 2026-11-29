@@ -53,6 +53,24 @@ def _require_full_stack() -> None:
         pytest.skip("No LLM provider configured for the Gateway")
 
 
+async def _reload_call_state(
+    session_factory: async_sessionmaker[AsyncSession], tenant_id: uuid.UUID, call_id: uuid.UUID
+) -> CallState:
+    """Reads `calls.state_snapshot` back from Postgres and rebuilds a
+    `CallState` from THAT, not from any in-memory object a previous
+    `ainvoke()` call happened to return. This is the actual guarantee
+    docs/adr/0010 claims — a different process, with zero shared memory,
+    resuming a call purely from what the database says — not just two
+    `ainvoke()` calls in the same test function cooperating via a Python
+    variable neither would have in production.
+    """
+    async with tenant_session(session_factory, tenant_id) as session:
+        snapshot = (
+            await session.execute(select(Call.state_snapshot).where(Call.id == call_id))
+        ).scalar_one()
+    return CallState.model_validate(snapshot)
+
+
 class _Fixture:
     def __init__(
         self,
@@ -236,11 +254,16 @@ async def test_an_emergency_call_halts_for_approval_and_resumes_once_a_human_dec
     assert after_first.pending_approval_id is not None
     assert after_first.booking_id is None
 
-    # Re-invoking with the SAME (persisted) state, decision still pending,
-    # must be a no-op — proves polling doesn't accidentally advance it.
+    # Resume from a FRESH read of calls.state_snapshot, not the in-memory
+    # object above — proves the persisted row is actually sufficient on
+    # its own, the way a different process picking this call up would
+    # have to rely on (see _reload_call_state's docstring).
+    reloaded_pending = await _reload_call_state(session_factory, seeded.tenant_id, seeded.call_id)
+    assert reloaded_pending.pending_approval_id == after_first.pending_approval_id
+
     async with tenant_session(session_factory, seeded.tenant_id) as session:
         graph = build_call_graph(session, gateway, embedder)
-        second_result = await graph.ainvoke(after_first)
+        second_result = await graph.ainvoke(reloaded_pending)
     after_second = CallState.model_validate(second_result)
     assert after_second.stage == CallStage.AWAITING_APPROVAL
     assert after_second.booking_id is None
@@ -253,9 +276,10 @@ async def test_an_emergency_call_halts_for_approval_and_resumes_once_a_human_dec
             {"id": str(after_second.pending_approval_id)},
         )
 
+    reloaded_approved = await _reload_call_state(session_factory, seeded.tenant_id, seeded.call_id)
     async with tenant_session(session_factory, seeded.tenant_id) as session:
         graph = build_call_graph(session, gateway, embedder)
-        final_result = await graph.ainvoke(after_second)
+        final_result = await graph.ainvoke(reloaded_approved)
     final = CallState.model_validate(final_result)
     assert final.stage == CallStage.CONFIRMED, final.failure_reason
     assert final.booking_id is not None
@@ -311,6 +335,75 @@ async def test_resuming_an_already_booked_call_does_not_create_a_second_booking(
         second_result = await graph.ainvoke(after_first)
     after_second = CallState.model_validate(second_result)
     assert after_second.booking_id == after_first.booking_id
+
+    async with tenant_session(session_factory, seeded.tenant_id) as session:
+        count = (
+            await session.execute(
+                select(func.count()).select_from(Booking).where(Booking.job_id == job_id)
+            )
+        ).scalar_one()
+    assert count == 1
+
+
+async def test_retrying_book_from_a_stale_booking_stage_state_does_not_double_book(
+    session_factory: async_sessionmaker[AsyncSession], seeded: _Fixture
+) -> None:
+    """The realistic retry this module actually needs to survive: a
+    caller whose response was lost (e.g. a dropped connection) retries
+    with its OWN copy of state still showing stage=BOOKING — never
+    having seen the first attempt's CONFIRMED update at all. Unlike
+    test_resuming_an_already_booked_call_does_not_create_a_second_booking
+    (which short-circuits at route_from_start before `book` ever runs a
+    second time), THIS test re-enters the `book` node itself twice,
+    proving book_technician's idempotency_key protection holds at the
+    graph level, not just in its own isolated tool test.
+    """
+    settings = get_settings()
+    embedder = GeminiEmbeddingProvider(api_key=settings.gemini_api_key.get_secret_value())  # type: ignore[union-attr]
+    gateway = build_gateway(settings)
+
+    async with tenant_session(session_factory, seeded.tenant_id) as session:
+        job = Job(
+            tenant_id=seeded.tenant_id,
+            call_id=seeded.call_id,
+            property_id=seeded.property_id,
+            diagnosis_summary="pre-seeded for this test",
+            quoted_amount="24.99",
+            status="quoted",
+        )
+        session.add(job)
+        await session.flush()
+        job_id = job.id
+
+    def _stale_booking_stage_state() -> CallState:
+        # A fresh object each time, NOT the one a previous ainvoke()
+        # returned — exactly what a caller that never saw the first
+        # response would be holding on retry.
+        return CallState(
+            call_id=seeded.call_id,
+            tenant_id=seeded.tenant_id,
+            property_id=seeded.property_id,
+            job_id=job_id,
+            selected_slot_id=seeded.slot_id,
+            selected_technician_id=seeded.technician_id,
+            stage=CallStage.BOOKING,
+        )
+
+    async with tenant_session(session_factory, seeded.tenant_id) as session:
+        graph = build_call_graph(session, gateway, embedder)
+        first_result = await graph.ainvoke(_stale_booking_stage_state())
+    first = CallState.model_validate(first_result)
+    assert first.stage == CallStage.CONFIRMED
+    assert first.booking_id is not None
+
+    # The retry: book() runs AGAIN, from stage=BOOKING again, exactly as
+    # if the first response never reached the caller.
+    async with tenant_session(session_factory, seeded.tenant_id) as session:
+        graph = build_call_graph(session, gateway, embedder)
+        retry_result = await graph.ainvoke(_stale_booking_stage_state())
+    retried = CallState.model_validate(retry_result)
+    assert retried.stage == CallStage.CONFIRMED
+    assert retried.booking_id == first.booking_id
 
     async with tenant_session(session_factory, seeded.tenant_id) as session:
         count = (
