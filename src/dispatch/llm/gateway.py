@@ -16,12 +16,12 @@ layers (see docs/adr/0008):
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 
 from pydantic import BaseModel
 from tenacity import AsyncRetrying
 
-from dispatch.llm.protocol import LLMProvider
+from dispatch.llm.protocol import LLMProvider, StreamingLLMProvider
 from dispatch.llm.resilience import CircuitBreaker, build_retrying
 from dispatch.llm.router import Router, TaskType
 from dispatch.llm.types import (
@@ -102,6 +102,55 @@ class Gateway:
 
             breaker.record_success()
             return result
+
+        raise AllProvidersExhaustedError(provider_errors)
+
+    async def generate_stream(
+        self,
+        *,
+        task_type: TaskType,
+        messages: list[Message],
+    ) -> AsyncIterator[str]:
+        """Yields text deltas from the first streaming-capable, circuit-closed
+        provider. Falls back to the next provider ONLY if a provider fails
+        before its first chunk — once anything has been yielded, a failure
+        propagates instead of silently switching providers, because a
+        caller who already produced partial output (e.g. spoke half a
+        sentence) can't have that un-said. See `StreamingLLMProvider`.
+        """
+        provider_errors: dict[str, str] = {}
+
+        for provider in self._providers:
+            if not isinstance(provider, StreamingLLMProvider):
+                continue
+
+            breaker = self._breakers[provider.name]
+            if not breaker.allow_request():
+                provider_errors[provider.name] = "circuit open: skipped without attempting"
+                continue
+
+            model = self._router.model_for(task_type, provider.name)
+            stream = provider.generate_stream(messages=messages, model=model)
+
+            try:
+                first_chunk = await anext(stream)
+            except StopAsyncIteration:
+                breaker.record_success()
+                return
+            except ProviderUnavailableError as exc:
+                breaker.record_failure()
+                provider_errors[provider.name] = str(exc)
+                continue
+
+            breaker.record_success()
+            yield first_chunk
+            try:
+                async for chunk in stream:
+                    yield chunk
+            except ProviderUnavailableError:
+                breaker.record_failure()
+                raise
+            return
 
         raise AllProvidersExhaustedError(provider_errors)
 

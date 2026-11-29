@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Dispatch Agent — Call Screen</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; }
+    #status { font-weight: bold; }
+    #transcript { white-space: pre-wrap; border: 1px solid #ccc; padding: 1rem; min-height: 200px; margin-top: 1rem; }
+    .caller { color: #06c; }
+    .agent { color: #090; }
+    .system { color: #999; font-style: italic; }
+    label { display: block; margin-top: 0.5rem; }
+    input { width: 100%; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <h1>Dispatch Agent — Call Screen</h1>
+  <p>A minimal, deliberately plain page (see docs/adr/0013 — the full Vite/React shell comes in M9, alongside the operator dashboard). Proves the real mechanics: Web Speech API STT/TTS in the browser, a WebSocket to the real call graph, and client-first barge-in.</p>
+
+  <label>Tenant ID <input id="tenantId" placeholder="uuid" /></label>
+  <label>Property ID <input id="propertyId" placeholder="uuid" /></label>
+  <label><input type="checkbox" id="isEmergency" /> This is an emergency</label>
+
+  <p>
+    <button id="startCallBtn">Start call</button>
+    <button id="stopCallBtn" disabled>End call</button>
+  </p>
+  <p id="status">disconnected</p>
+  <div id="transcript"></div>
+
+  <script>
+    const WS_HOST = window.location.host;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    let ws = null;
+    let recognition = null;
+    let currentTurnId = null;
+
+    const statusEl = document.getElementById("status");
+    const transcriptEl = document.getElementById("transcript");
+    const startBtn = document.getElementById("startCallBtn");
+    const stopBtn = document.getElementById("stopCallBtn");
+
+    function log(cls, text) {
+      const line = document.createElement("div");
+      line.className = cls;
+      line.textContent = text;
+      transcriptEl.appendChild(line);
+      transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    }
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+    }
+
+    function callId() {
+      // One call per page load — a fresh call_id each time "Start call" is
+      // pressed, same call_id reused for every turn within that call.
+      return crypto.randomUUID();
+    }
+
+    function startCall() {
+      if (!SpeechRecognition) {
+        setStatus("Web Speech API not supported in this browser (use Chrome).");
+        return;
+      }
+
+      const tenantId = document.getElementById("tenantId").value.trim();
+      const propertyId = document.getElementById("propertyId").value.trim();
+      const isEmergency = document.getElementById("isEmergency").checked;
+      if (!tenantId || !propertyId) {
+        setStatus("Tenant ID and Property ID are required.");
+        return;
+      }
+
+      const url = `ws://${WS_HOST}/ws/call/${callId()}?tenant_id=${tenantId}&property_id=${propertyId}&is_emergency=${isEmergency}`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        setStatus("connected — listening");
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+        startRecognition();
+      };
+
+      ws.onclose = () => {
+        setStatus("disconnected");
+        stopRecognition();
+        startBtn.disabled = false;
+        stopBtn.disabled = true;
+      };
+
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === "response_chunk") {
+          currentTurnId = message.turn_id;
+          log("agent", message.text);
+          speak(message.text, message.turn_id);
+        } else if (message.type === "response_done") {
+          setStatus("connected — listening");
+        } else if (message.type === "response_cancelled") {
+          log("system", "(interrupted)");
+        } else if (message.type === "error") {
+          log("system", `error: ${message.message}`);
+        }
+      };
+    }
+
+    function stopCall() {
+      if (ws) ws.close();
+      stopRecognition();
+    }
+
+    function startRecognition() {
+      recognition = new SpeechRecognition();
+      recognition.continuous = true;
+      recognition.interimResults = false;
+
+      recognition.onspeechstart = () => {
+        // The client-first half of barge-in (docs/adr/0013): cancel local
+        // TTS playback immediately, zero network round trip, BEFORE
+        // telling the server anything.
+        speechSynthesis.cancel();
+      };
+
+      recognition.onresult = (event) => {
+        const result = event.results[event.results.length - 1];
+        if (!result.isFinal) return;
+        const text = result[0].transcript;
+        log("caller", text);
+        setStatus("thinking...");
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "transcript", text }));
+        }
+      };
+
+      recognition.onend = () => {
+        // Chrome stops recognition after periods of silence — restart it
+        // for the rest of the call unless we've actually hung up.
+        if (ws && ws.readyState === WebSocket.OPEN) recognition.start();
+      };
+
+      recognition.start();
+    }
+
+    function stopRecognition() {
+      if (recognition) {
+        recognition.onend = null;
+        recognition.stop();
+        recognition = null;
+      }
+    }
+
+    function speak(text, turnId) {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.onerror = () => {
+        // A cancelled utterance (via speechSynthesis.cancel() above)
+        // fires an error event, not a quiet no-op — expected, not a bug.
+      };
+      speechSynthesis.speak(utterance);
+    }
+
+    startBtn.addEventListener("click", startCall);
+    stopBtn.addEventListener("click", stopCall);
+  </script>
+</body>
+</html>

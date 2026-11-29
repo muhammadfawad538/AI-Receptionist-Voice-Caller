@@ -9,7 +9,8 @@ neither adapter can drift from this contract by accident.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 
 import httpx
 
@@ -42,3 +43,31 @@ async def post_json_or_raise(
 
     body: dict[str, object] = response.json()
     return body
+
+
+async def stream_lines_or_raise(
+    provider_name: str,
+    open_stream: Callable[[], AbstractAsyncContextManager[httpx.Response]],
+) -> AsyncIterator[str]:
+    """Open a streaming HTTP POST, yielding raw response lines (SSE-style
+    `data: ...` lines, for the providers we have). Same failure-mode
+    translation as `post_json_or_raise` for anything before the first
+    line — a timeout, a connection error, or a non-2xx status all become
+    `ProviderUnavailableError`. A failure mid-stream (after some lines
+    already yielded) still raises it, but by then a caller may already
+    have produced partial output — see `StreamingLLMProvider`'s docstring.
+    """
+    try:
+        async with open_stream() as response:
+            if response.status_code >= _HTTP_ERROR_STATUS_THRESHOLD:
+                body = await response.aread()
+                raise ProviderUnavailableError(
+                    provider_name,
+                    f"HTTP {response.status_code}: {body[:500].decode('utf-8', errors='replace')}",
+                )
+            async for line in response.aiter_lines():
+                yield line
+    except httpx.TimeoutException as exc:
+        raise ProviderUnavailableError(provider_name, f"request timed out: {exc}") from exc
+    except httpx.TransportError as exc:
+        raise ProviderUnavailableError(provider_name, f"transport error: {exc}") from exc

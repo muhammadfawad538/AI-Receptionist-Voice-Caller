@@ -182,6 +182,8 @@ class CallNodes:
         first_slot = result.slots[0]
         state.selected_slot_id = first_slot.slot_id
         state.selected_technician_id = first_slot.technician_id
+        state.selected_technician_name = first_slot.technician_name
+        state.selected_slot_starts_at = first_slot.starts_at
         state.stage = CallStage.AWAITING_APPROVAL if state.is_emergency else CallStage.BOOKING
         await _persist(self._session, state)
         return state

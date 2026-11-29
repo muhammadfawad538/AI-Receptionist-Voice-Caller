@@ -10,16 +10,25 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dispatch.api.errors import register_error_handlers
 from dispatch.api.health import router as health_router
+from dispatch.api.ws.call import router as call_ws_router
 from dispatch.config import Settings, get_settings
-from dispatch.db.session import create_engine
+from dispatch.db.session import create_engine, create_session_factory
+from dispatch.llm.factory import GatewayConfigurationError, build_gateway
 from dispatch.observability.logging import configure_logging, log_context
+from dispatch.rag.embeddings import GeminiEmbeddingProvider
+
+# M9 replaces this directory with the full Vite/React shell (see
+# docs/adr/0013) — for now, just the one static call-screen page.
+_WEB_DIR = Path(__file__).resolve().parent.parent.parent.parent / "web"
 
 
 class RequestContextMiddleware:
@@ -75,6 +84,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # /health/ready will correctly report "not_configured" rather than
         # silently pretending the database is fine.
         app.state.engine = None
+    app.state.session_factory = (
+        create_session_factory(app.state.engine) if app.state.engine is not None else None
+    )
+
+    try:
+        app.state.gateway = build_gateway(settings)
+    except GatewayConfigurationError:
+        # Same reasoning as the engine above — M5's voice WebSocket route
+        # reports its own clear "not configured" rather than the process
+        # failing to start at all.
+        app.state.gateway = None
+
+    app.state.embedder = (
+        GeminiEmbeddingProvider(api_key=settings.gemini_api_key.get_secret_value())
+        if settings.gemini_api_key is not None
+        else None
+    )
 
     yield
 
@@ -87,6 +113,14 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(call_ws_router)
+    if _WEB_DIR.is_dir():
+        # Mounted at a specific prefix, not "/" — a mount at the root path
+        # would shadow any route added to the app AFTER this point (e.g. a
+        # route a test adds dynamically post-create_app()), since Starlette
+        # resolves routes/mounts in registration order and a "/" mount
+        # matches every path.
+        app.mount("/web", StaticFiles(directory=_WEB_DIR, html=True), name="web")
     return app
 
 

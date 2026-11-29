@@ -1,0 +1,220 @@
+"""The WebSocket route that drives M4's call graph turn-by-turn, live.
+See docs/adr/0013 for the message protocol and the barge-in design.
+
+`property_id`/`is_emergency` are accepted as query parameters on the
+connection URL — the same "given input, not this layer's job to derive"
+scope boundary M4 already drew around `CallState` (see `agents/state.py`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from typing import Any, Protocol
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from dispatch.agents.graph import build_call_graph
+from dispatch.agents.phrasing import phrase_turn_response
+from dispatch.agents.state import CallState
+from dispatch.api.voice.sentence_chunker import chunk_into_sentences
+from dispatch.api.ws.schemas import (
+    BargeInMessage,
+    ErrorMessage,
+    ResponseCancelledMessage,
+    ResponseChunkMessage,
+    ResponseDoneMessage,
+    incoming_message_adapter,
+)
+from dispatch.db.models import Call
+from dispatch.db.tenant import tenant_session
+from dispatch.llm.gateway import Gateway
+from dispatch.observability.logging import log_context
+from dispatch.rag.embeddings import EmbeddingProvider
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+class _SendsJson(Protocol):
+    """The one capability `_run_turn` actually needs from a WebSocket —
+    narrower than depending on the concrete `fastapi.WebSocket` class,
+    which is both more honest about the real dependency and lets a test
+    drive a real turn with a trivial fake instead of a live socket.
+    """
+
+    async def send_json(self, data: Any) -> None: ...
+
+
+async def _load_or_init_state(
+    session: AsyncSession,
+    *,
+    call_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    property_id: uuid.UUID,
+    is_emergency: bool,
+    customer_question: str,
+) -> CallState:
+    """A call's FIRST turn creates its `Call` row; every later turn
+    resumes from `calls.state_snapshot` — the same resume mechanism
+    proved in M4's end-to-end tests, now actually driven live.
+    """
+    existing_snapshot = (
+        await session.execute(select(Call.state_snapshot).where(Call.id == call_id))
+    ).scalar_one_or_none()
+    if existing_snapshot is not None:
+        state = CallState.model_validate(existing_snapshot)
+        state.customer_question = customer_question
+        return state
+
+    session.add(Call(id=call_id, tenant_id=tenant_id))
+    await session.flush()
+    return CallState(
+        call_id=call_id,
+        tenant_id=tenant_id,
+        property_id=property_id,
+        customer_question=customer_question,
+        is_emergency=is_emergency,
+    )
+
+
+async def _run_turn(
+    websocket: _SendsJson,
+    session_factory: async_sessionmaker[AsyncSession],
+    gateway: Gateway,
+    embedder: EmbeddingProvider,
+    *,
+    call_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    property_id: uuid.UUID,
+    is_emergency: bool,
+    transcript_text: str,
+    turn_id: str,
+) -> None:
+    """Runs exactly one turn: a real graph invocation, then a streamed,
+    sentence-chunked spoken response. Cancellable at any point by the
+    caller (see `call_websocket`'s barge-in handling) — `asyncio.CancelledError`
+    is caught here only to tell the client a `response_cancelled`, then
+    re-raised so the task actually ends cancelled, not swallowed.
+
+    NEVER logs `transcript_text` itself — see
+    `observability.logging`'s own PII policy; only `turn_id` and timing.
+    """
+    with log_context(tenant_id=str(tenant_id), call_id=str(call_id)):
+        turn_started_at = time.monotonic()
+        logger.info("turn_started", extra={"turn_id": turn_id})
+        try:
+            async with tenant_session(session_factory, tenant_id) as session:
+                state = await _load_or_init_state(
+                    session,
+                    call_id=call_id,
+                    tenant_id=tenant_id,
+                    property_id=property_id,
+                    is_emergency=is_emergency,
+                    customer_question=transcript_text,
+                )
+                graph = build_call_graph(session, gateway, embedder)
+                result = await graph.ainvoke(state)
+            final_state = CallState.model_validate(result)
+            logger.info(
+                "graph_turn_completed",
+                extra={
+                    "turn_id": turn_id,
+                    "stage": final_state.stage.value,
+                    "elapsed_ms": int((time.monotonic() - turn_started_at) * 1000),
+                },
+            )
+
+            first_chunk_logged = False
+            async for sentence in chunk_into_sentences(phrase_turn_response(gateway, final_state)):
+                if not first_chunk_logged:
+                    logger.info(
+                        "first_response_chunk_ready",
+                        extra={
+                            "turn_id": turn_id,
+                            "elapsed_ms": int((time.monotonic() - turn_started_at) * 1000),
+                        },
+                    )
+                    first_chunk_logged = True
+                await websocket.send_json(
+                    ResponseChunkMessage(turn_id=turn_id, text=sentence).model_dump()
+                )
+
+            await websocket.send_json(ResponseDoneMessage(turn_id=turn_id).model_dump())
+            logger.info(
+                "turn_completed",
+                extra={
+                    "turn_id": turn_id,
+                    "elapsed_ms": int((time.monotonic() - turn_started_at) * 1000),
+                },
+            )
+        except asyncio.CancelledError:
+            logger.info("turn_cancelled", extra={"turn_id": turn_id})
+            await websocket.send_json(ResponseCancelledMessage(turn_id=turn_id).model_dump())
+            raise
+        except Exception:
+            logger.exception("turn_failed", extra={"turn_id": turn_id})
+            await websocket.send_json(
+                ErrorMessage(message="Something went wrong on this turn.").model_dump()
+            )
+
+
+@router.websocket("/ws/call/{call_id}")
+async def call_websocket(
+    websocket: WebSocket,
+    call_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    property_id: uuid.UUID,
+    is_emergency: bool = False,
+) -> None:
+    session_factory = getattr(websocket.app.state, "session_factory", None)
+    gateway = getattr(websocket.app.state, "gateway", None)
+    embedder = getattr(websocket.app.state, "embedder", None)
+    if session_factory is None or gateway is None or embedder is None:
+        await websocket.close(code=1011, reason="server not fully configured")
+        return
+
+    await websocket.accept()
+    current_task: asyncio.Task[None] | None = None
+
+    try:
+        while True:
+            raw = await websocket.receive_json()
+            try:
+                message = incoming_message_adapter.validate_python(raw)
+            except ValidationError:
+                await websocket.send_json(ErrorMessage(message="Malformed message.").model_dump())
+                continue
+
+            # A new transcript arriving while a turn is still in flight IS
+            # a barge-in too — the caller spoke again, whether or not the
+            # browser separately detected and sent an explicit barge_in.
+            if current_task is not None and not current_task.done():
+                current_task.cancel()
+
+            if isinstance(message, BargeInMessage):
+                continue
+
+            turn_id = str(uuid.uuid4())
+            current_task = asyncio.create_task(
+                _run_turn(
+                    websocket,
+                    session_factory,
+                    gateway,
+                    embedder,
+                    call_id=call_id,
+                    tenant_id=tenant_id,
+                    property_id=property_id,
+                    is_emergency=is_emergency,
+                    transcript_text=message.text,
+                    turn_id=turn_id,
+                )
+            )
+    except WebSocketDisconnect:
+        if current_task is not None:
+            current_task.cancel()

@@ -12,6 +12,7 @@ that kind of work.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
@@ -97,6 +98,12 @@ class CallState(BaseModel):
     job_id: uuid.UUID | None = None
     selected_slot_id: uuid.UUID | None = None
     selected_technician_id: uuid.UUID | None = None
+    # Human-readable, set alongside the ids above specifically so M5's
+    # turn-phrasing step can describe a confirmed booking without its own
+    # DB lookup — phrasing stays a pure "describe these facts" step, not
+    # another place that queries the database.
+    selected_technician_name: str | None = None
+    selected_slot_starts_at: datetime | None = None
     pending_approval_id: uuid.UUID | None = None
     booking_id: uuid.UUID | None = None
     failure_reason: str | None = None

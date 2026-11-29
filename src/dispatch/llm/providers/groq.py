@@ -7,17 +7,21 @@ right now; see docs/adr/0008 on not over-building ahead of need.
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from dispatch.llm.providers._http import post_json_or_raise
+from dispatch.llm.providers._http import post_json_or_raise, stream_lines_or_raise
 from dispatch.llm.types import (
     GenerationUsage,
     Message,
     StructuredGenerationResult,
     StructuredOutputValidationError,
 )
+
+_SSE_DATA_PREFIX = "data: "
+_SSE_DONE_SENTINEL = "[DONE]"
 
 _API_URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -89,6 +93,46 @@ class GroqProvider:
             usage=_extract_usage(body),
         )
 
+    async def generate_stream(
+        self,
+        *,
+        messages: list[Message],
+        model: str,
+        max_tokens: int | None = None,
+    ) -> AsyncIterator[str]:
+        """Yields plain-text deltas as Groq's chat-completions endpoint
+        produces them (`"stream": true`, OpenAI-compatible SSE framing).
+        """
+        payload: dict[str, object] = {
+            "model": model,
+            "messages": [{"role": m.role.value, "content": m.content} for m in messages],
+            "stream": True,
+        }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
+
+        async for line in stream_lines_or_raise(
+            self.name,
+            lambda: self._client.stream(
+                "POST",
+                _API_URL,
+                json=payload,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            ),
+        ):
+            if not line.startswith(_SSE_DATA_PREFIX):
+                continue
+            data = line[len(_SSE_DATA_PREFIX) :]
+            if data == _SSE_DONE_SENTINEL:
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            delta = _extract_stream_delta(chunk)
+            if delta:
+                yield delta
+
 
 def _extract_message_content(body: dict[str, object]) -> str:
     choices = body.get("choices")
@@ -104,6 +148,20 @@ def _extract_message_content(body: dict[str, object]) -> str:
             validation_error="choices[0].message.content missing or not a string",
         )
     return content
+
+
+def _extract_stream_delta(chunk: dict[str, object]) -> str | None:
+    choices = chunk.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    first_choice = choices[0]
+    if not isinstance(first_choice, dict):
+        return None
+    delta = first_choice.get("delta")
+    if not isinstance(delta, dict):
+        return None
+    content = delta.get("content")
+    return content if isinstance(content, str) else None
 
 
 def _extract_usage(body: dict[str, object]) -> GenerationUsage | None:
