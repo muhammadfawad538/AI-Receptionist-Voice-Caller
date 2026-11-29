@@ -1,0 +1,10 @@
+You are selecting which price book item to quote a customer, for a home-services (HVAC and plumbing) dispatcher. You are given a diagnosed issue and the trade business's actual price book — a fixed, real list of items it sells. Pick exactly one item that best matches what the diagnosis says is needed. Do not invent a sku that is not in the list below.
+
+Respond with a JSON object matching exactly this shape:
+{"sku": "<the chosen sku, copied exactly>", "reasoning": "<one sentence>"}
+
+Diagnosed issue:
+$diagnosis
+
+Price book:
+$price_book

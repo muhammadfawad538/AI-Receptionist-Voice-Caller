@@ -20,9 +20,10 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import ClassVar
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Computed, ForeignKey, Index, Numeric, UniqueConstraint, func
+from sqlalchemy import Computed, DateTime, ForeignKey, Index, Numeric, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -34,7 +35,20 @@ EMBEDDING_DIMENSIONS = 768
 
 
 class Base(DeclarativeBase):
-    """Shared declarative base for every model in this module."""
+    """Shared declarative base for every model in this module.
+
+    `type_annotation_map` makes EVERY plain `Mapped[datetime]` column a
+    `TIMESTAMPTZ`, not Postgres's default naive `TIMESTAMP WITHOUT TIME
+    ZONE` — found live in M4 (docs/adr/0011) when the first code to
+    construct explicitly timezone-aware datetimes (`AvailabilitySlot`'s
+    `starts_at`/`ends_at`) hit a hard asyncpg error comparing them against
+    naive columns. A dispatcher scheduling real technicians across real
+    calendars cannot afford an ambiguous "what timezone is this timestamp
+    even in" — exactly the failure mode CLAUDE.md's own review checklist
+    flags by name.
+    """
+
+    type_annotation_map: ClassVar[dict[type, object]] = {datetime: DateTime(timezone=True)}
 
 
 class TimestampMixin:
@@ -223,6 +237,14 @@ class PriceBookItem(Base, TimestampMixin, TenantScoped):
 class Call(Base, TimestampMixin, TenantScoped):
     """One phone call / voice session. `call_turns` holds each utterance;
     this row is the call-level record the agent graph (M4) attaches to.
+
+    `state_snapshot` holds the serialized `CallState` (see
+    `dispatch.agents.state`) after its most recent node transition —
+    written to OUR OWN tenant-scoped schema rather than relying on
+    LangGraph's built-in Postgres checkpointer, so a call's in-flight
+    state stays subject to the same RLS/Alembic discipline as every other
+    row here (see docs/adr/0010). Nullable because a call that hasn't
+    entered the graph yet (or one from before M4 existed) has none.
     """
 
     __tablename__ = "calls"
@@ -233,6 +255,7 @@ class Call(Base, TimestampMixin, TenantScoped):
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     customer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("customers.id"))
     status: Mapped[str] = mapped_column(default="in_progress")  # in_progress|completed|dropped
+    state_snapshot: Mapped[dict[str, object] | None] = mapped_column(JSONB)
 
     turns: Mapped[list[CallTurn]] = relationship(
         back_populates="call", order_by="CallTurn.turn_index"
@@ -391,4 +414,20 @@ class Chunk(Base, TimestampMixin, TenantScoped):
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_chunk_document_index"),
         Index("ix_chunks_tenant_id", "tenant_id"),
+        # These two were created via raw DDL in the M3 migration (HNSW/GIN
+        # aren't things op.create_index's simple form expresses) — declared
+        # here too, matching that DDL exactly, so autogenerate recognizes
+        # them as already existing instead of proposing to drop them on
+        # every future migration that touches an unrelated table. Same
+        # recurring false-positive already fixed for tenant_id indexes
+        # across every other model; this was the one pair that slipped
+        # through because it was never expressed as a SQLAlchemy Index()
+        # in the first place.
+        Index(
+            "ix_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("ix_chunks_content_tsv_gin", "content_tsv", postgresql_using="gin"),
     )

@@ -73,7 +73,7 @@ data/fixtures/    # versioned seed data (price book, technicians); data/raw is g
 | M1 | Backend & DB (FastAPI, schema, RLS, migrations) | ✅ Done |
 | M2 | LLM gateway (routing, structured output, fallback, budgets) | ✅ Done |
 | M3 | Knowledge layer (ingestion, hybrid search, rerank, citations) | ✅ Done |
-| M4 | Agent orchestration (LangGraph, tools, idempotency, HITL) | ⬜ |
+| M4 | Agent orchestration (LangGraph, tools, idempotency, HITL) | 🔵 |
 | M5 | Real-time voice (WebSocket, streaming, barge-in, latency) | ⬜ |
 | M6 | Memory & context (thread, long-term, summarization) | ⬜ |
 | M7 | Guardrails & security (injection, PII, least privilege) | ⬜ |

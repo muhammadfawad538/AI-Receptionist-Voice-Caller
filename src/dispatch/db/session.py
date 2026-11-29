@@ -125,6 +125,18 @@ def _build_engine(raw_url: str, settings: Settings) -> AsyncEngine:
             # this many seconds instead of blocking the caller forever.
             # See docs/adr/0007.
             "command_timeout": settings.db_command_timeout_seconds,
+            # Found live in M4 (docs/adr/0012): our connection string points
+            # at Neon's `-pooler` endpoint (transaction-mode PgBouncer-style
+            # pooling). asyncpg's default server-side prepared-statement
+            # cache is a well-known incompatibility with that: a plan
+            # cached against one physical backend connection can outlive
+            # that backend's schema state (a DDL change, or the pooler
+            # handing a different backend to the next logical connection),
+            # surfacing as `InvalidCachedStatementError`. Disabling the
+            # cache trades a small per-query planning cost — negligible
+            # next to a round trip to the DB — for correctness against a
+            # pooled endpoint we don't control the reassignment policy of.
+            "statement_cache_size": 0,
         },
     )
 

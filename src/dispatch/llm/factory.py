@@ -31,6 +31,7 @@ _TASK_TIERS: dict[TaskType, ModelTier] = {
     TaskType.CLASSIFY_CALL_INTENT: ModelTier.FAST,
     TaskType.RERANK_CHUNKS: ModelTier.FAST,
     TaskType.ANSWER_WITH_CITATIONS: ModelTier.FAST,
+    TaskType.SELECT_PRICE_BOOK_ITEM: ModelTier.FAST,
 }
 
 
