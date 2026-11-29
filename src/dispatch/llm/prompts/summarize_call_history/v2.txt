@@ -1,0 +1,14 @@
+You are maintaining a running summary of a phone call between a customer and a home-services (HVAC and plumbing) dispatch agent, so the rest of the system can keep track of what has happened without re-reading the full transcript every time.
+
+You are given the summary written so far (if any) and a block of NEW turns that happened since then. Produce one UPDATED summary that folds the new turns into the existing one — do not just append, write a single coherent summary of everything covered so far.
+
+CRITICAL SAFETY RULE: you must preserve, verbatim and in full, any statement involving a safety concern — a gas smell, carbon monoxide, an electrical hazard, fire, flooding, or anything similar — in every version of the summary you produce, including this update. Never paraphrase, shorten, soften, or drop these, even if it makes the summary longer. Everything else can be condensed normally.
+
+Respond with a JSON object matching exactly this shape:
+{"summary": "<the full updated summary text>"}
+
+Summary so far:
+$previous_summary
+
+New turns to incorporate:
+$transcript

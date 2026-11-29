@@ -15,6 +15,7 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from dispatch.agents.state import CallState
 from dispatch.config import get_settings
 from dispatch.db.models import Call, Tenant
 from dispatch.db.tenant import tenant_session
@@ -98,9 +99,10 @@ async def test_a_real_summary_preserves_a_safety_statement_verbatim(
     tenant_id, call_id = seeded_call
     settings = get_settings()
     gateway = build_gateway(settings)
+    state = CallState(call_id=call_id, tenant_id=tenant_id)
 
     async with tenant_session(session_factory, tenant_id) as session:
-        context = await build_call_context(session, gateway, tenant_id=tenant_id, call_id=call_id)
+        context = await build_call_context(session, gateway, state)
 
     assert "Summary of earlier parts of this call" in context, (
         "the transcript should have been long enough to actually trigger summarization"

@@ -97,6 +97,15 @@ class CallState(BaseModel):
     # the next free index; persisted here rather than re-derived with a
     # MAX(turn_index) query every turn.
     next_turn_index: int = 0
+    # The rolling summary's own cache (M6 staff review, docs/adr/0014):
+    # without this, build_call_context would re-summarize the entire
+    # older portion of the transcript from scratch on every turn once
+    # the length threshold is crossed — real, repeated LLM cost for work
+    # that mostly hasn't changed since the last turn. `summarized_up_to_turn_index`
+    # is the boundary the cached summary already covers; only turns
+    # AFTER it ever need to be folded in.
+    summary_so_far: str | None = None
+    summarized_up_to_turn_index: int | None = None
     diagnosis_summary: str | None = None
     quoted_sku: str | None = None
     quoted_amount: Decimal | None = None

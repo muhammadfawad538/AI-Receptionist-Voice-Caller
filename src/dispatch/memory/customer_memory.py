@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dispatch.db.models import Equipment, Job
 
 _MAX_PAST_JOBS = 5
+_MAX_EQUIPMENT_ITEMS = 10
 
 _HEDGE = (
     "The following is on file for this property. It may be outdated — "
@@ -36,9 +37,10 @@ async def load_property_memory(
     equipment_rows = (
         (
             await session.execute(
-                select(Equipment).where(
-                    Equipment.tenant_id == tenant_id, Equipment.property_id == property_id
-                )
+                select(Equipment)
+                .where(Equipment.tenant_id == tenant_id, Equipment.property_id == property_id)
+                .order_by(Equipment.created_at.desc())
+                .limit(_MAX_EQUIPMENT_ITEMS)
             )
         )
         .scalars()

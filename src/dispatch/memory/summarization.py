@@ -4,16 +4,22 @@ one compact note once the accumulated length crosses a real token
 estimate — not a turn count (see docs/adr/0014 and the M6 learning-log:
 a flat turn-count rule conflates "how many exchanges happened" with
 "how much text that actually is").
+
+Incremental, not from-scratch (found in M6's own staff review): once a
+call crosses the threshold, every later turn would otherwise re-summarize
+the entire, ever-growing older portion again — real, repeated LLM cost
+for work that mostly hasn't changed since the last turn. `CallState`
+carries the cache (`summary_so_far`/`summarized_up_to_turn_index`); only
+turns strictly after that boundary are ever folded in.
 """
 
 from __future__ import annotations
-
-import uuid
 
 import tiktoken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from dispatch.agents.state import CallState
 from dispatch.db.models import CallTurn
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
@@ -43,9 +49,12 @@ def _format_turns(turns: list[CallTurn]) -> str:
     return "\n".join(f"{t.role}: {t.content}" for t in turns)
 
 
-async def _summarize_turns(gateway: Gateway, turns: list[CallTurn]) -> str:
-    prompt = _registry.get("summarize_call_history", version=1).render(
-        transcript=_format_turns(turns)
+async def _summarize_turns(
+    gateway: Gateway, turns: list[CallTurn], *, previous_summary: str | None
+) -> str:
+    prompt = _registry.get("summarize_call_history", version=2).render(
+        previous_summary=previous_summary or "(none yet — this is the first summary for this call)",
+        transcript=_format_turns(turns),
     )
     result = await gateway.generate_structured(
         task_type=TaskType.SUMMARIZE_CALL_HISTORY,
@@ -55,22 +64,20 @@ async def _summarize_turns(gateway: Gateway, turns: list[CallTurn]) -> str:
     return result.data.summary
 
 
-async def build_call_context(
-    session: AsyncSession,
-    gateway: Gateway,
-    *,
-    tenant_id: uuid.UUID,
-    call_id: uuid.UUID,
-) -> str:
+async def build_call_context(session: AsyncSession, gateway: Gateway, state: CallState) -> str:
     """A prompt-ready block covering the WHOLE call so far: a summary of
-    older turns — only generated if the transcript actually crossed the
-    threshold — plus the most recent turns verbatim.
+    older turns — only (re)computed if NEW turns have aged past the
+    cached boundary since last time — plus the most recent turns
+    verbatim. Mutates `state.summary_so_far`/`summarized_up_to_turn_index`
+    in place; the caller is responsible for persisting `state` afterward
+    (same convention as every graph node — this module isn't a
+    transaction boundary either).
     """
-    turns = (
+    turns = list(
         (
             await session.execute(
                 select(CallTurn)
-                .where(CallTurn.tenant_id == tenant_id, CallTurn.call_id == call_id)
+                .where(CallTurn.tenant_id == state.tenant_id, CallTurn.call_id == state.call_id)
                 .order_by(CallTurn.turn_index)
             )
         )
@@ -83,11 +90,22 @@ async def build_call_context(
 
     total_tokens = sum(_count_tokens(t.content) for t in turns)
     if total_tokens <= _SUMMARIZE_THRESHOLD_TOKENS or len(turns) <= _KEEP_RECENT_TURNS:
-        return _format_turns(list(turns))
+        return _format_turns(turns)
 
-    older_turns, recent_turns = list(turns[:-_KEEP_RECENT_TURNS]), list(turns[-_KEEP_RECENT_TURNS:])
-    summary = await _summarize_turns(gateway, older_turns)
+    older_turns, recent_turns = turns[:-_KEEP_RECENT_TURNS], turns[-_KEEP_RECENT_TURNS:]
+
+    already_covered = state.summarized_up_to_turn_index
+    newly_aged_turns = [
+        t for t in older_turns if already_covered is None or t.turn_index > already_covered
+    ]
+
+    if newly_aged_turns:
+        state.summary_so_far = await _summarize_turns(
+            gateway, newly_aged_turns, previous_summary=state.summary_so_far
+        )
+        state.summarized_up_to_turn_index = older_turns[-1].turn_index
+
     return (
-        f"Summary of earlier parts of this call:\n{summary}\n\n"
+        f"Summary of earlier parts of this call:\n{state.summary_so_far}\n\n"
         f"Most recent turns:\n{_format_turns(recent_turns)}"
     )

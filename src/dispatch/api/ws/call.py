@@ -143,9 +143,11 @@ async def _run_turn(
             )
 
             async with tenant_session(session_factory, tenant_id) as session:
-                prior_turns_context = await build_call_context(
-                    session, gateway, tenant_id=tenant_id, call_id=call_id
-                )
+                prior_turns_context = await build_call_context(session, gateway, final_state)
+                # build_call_context may have updated the rolling-summary
+                # cache in place — persist it so the NEXT turn reuses it
+                # instead of re-summarizing from scratch (M6 staff review).
+                await persist_call_state(session, final_state)
 
             first_chunk_logged = False
             spoken_sentences: list[str] = []
