@@ -14,12 +14,23 @@ from dispatch.llm.providers.gemini import GeminiProvider
 from dispatch.llm.providers.groq import GroqProvider
 from dispatch.llm.router import ModelTier, Router, TaskType
 
-# Every task type routes to the FAST tier for now — M2 only has one real
-# task (classify_call_intent). A REASONING tier and its own task-type
-# entries get added here when a module that needs a stronger model (e.g.
-# M4's diagnosis drafting) actually exists — not speculatively now.
+# Every task type routes to the FAST tier for now. A REASONING tier and
+# its own task-type entries get added here when a module that needs a
+# stronger model (e.g. M4's diagnosis drafting) actually exists — not
+# speculatively now.
+#
+# Found live, via M3 T5's real end-to-end test (not a unit test — those
+# used their own hand-built Router, which masked this): adding a new
+# TaskType to router.py is NOT enough on its own. It must ALSO be
+# registered here, or the real factory-built Gateway raises RoutingError
+# the first time anything actually calls it. Every TaskType member must
+# have an entry below — that's the contract this dict is standing in for;
+# there is no automated check that it stays complete when a new TaskType
+# is added, so this comment is the warning until one exists.
 _TASK_TIERS: dict[TaskType, ModelTier] = {
     TaskType.CLASSIFY_CALL_INTENT: ModelTier.FAST,
+    TaskType.RERANK_CHUNKS: ModelTier.FAST,
+    TaskType.ANSWER_WITH_CITATIONS: ModelTier.FAST,
 }
 
 

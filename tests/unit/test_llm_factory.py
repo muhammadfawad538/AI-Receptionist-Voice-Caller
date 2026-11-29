@@ -7,8 +7,9 @@ from __future__ import annotations
 import pytest
 
 from dispatch.config import Settings
-from dispatch.llm.factory import GatewayConfigurationError, build_gateway
+from dispatch.llm.factory import _TASK_TIERS, GatewayConfigurationError, build_gateway
 from dispatch.llm.gateway import Gateway
+from dispatch.llm.router import TaskType
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +51,18 @@ def test_gemini_key_without_model_raises_clear_error() -> None:
 def test_groq_only_builds_a_working_gateway() -> None:
     gateway = build_gateway(_settings(groq_api_key="fake-key", groq_fast_model="fake-model"))
     assert isinstance(gateway, Gateway)
+
+
+def test_every_task_type_has_a_tier_registered() -> None:
+    """Found live: adding a new TaskType to router.py without ALSO
+    registering it in factory._TASK_TIERS raises RoutingError the first
+    time anything real calls it — caught by M3 T5's end-to-end test, not
+    by any unit test, because unit tests build their own Router with
+    whatever tiers they need. This test is the permanent guard against
+    that gap recurring for a future TaskType (e.g. in M4).
+    """
+    missing = set(TaskType) - set(_TASK_TIERS)
+    assert not missing, f"TaskType(s) with no tier registered in factory._TASK_TIERS: {missing}"
 
 
 def test_both_providers_configured_builds_a_working_gateway() -> None:

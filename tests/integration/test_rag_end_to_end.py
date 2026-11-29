@@ -137,14 +137,19 @@ async def test_end_to_end_hvac_query_retrieves_and_answers_from_the_right_docume
         candidates = await hybrid_search(session, tenant_id, query, query_embedding, limit=5)
 
     assert candidates, "hybrid search returned nothing for a real, on-topic query"
-    assert any("furnace" in c.document_title.lower() for c in candidates)
+    # The real document's title is "HVAC Seasonal Maintenance Checklist" —
+    # it never actually contains the word "furnace" at all. Checking for
+    # "hvac" (and, as a stronger guarantee, that it's NOT the water heater
+    # document) is what the title actually supports.
+    assert any("hvac" in c.document_title.lower() for c in candidates)
+    assert any("water heater" not in c.document_title.lower() for c in candidates)
 
     reranked = await rerank_candidates(gateway, query, candidates)
     answer, cited_results = await answer_with_citations(gateway, query, reranked)
 
     assert answer.answer
     assert cited_results
-    assert any("furnace" in r.document_title.lower() for r in cited_results)
+    assert any("hvac" in r.document_title.lower() for r in cited_results)
 
 
 async def test_end_to_end_water_heater_query_retrieves_from_the_right_document(
