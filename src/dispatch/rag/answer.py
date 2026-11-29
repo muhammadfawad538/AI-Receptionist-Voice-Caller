@@ -17,6 +17,12 @@ from dispatch.rag.search import SearchResult
 
 _registry = PromptRegistry()
 
+# Bounded, same reasoning as M2's Gateway repair-retry: a hallucinated
+# citation index is very plausibly a one-off counting mistake the model
+# corrects given the exact valid range, not a reason to fail the whole
+# call outright on the first occurrence. Small and finite either way.
+_MAX_CITATION_REPAIR_ATTEMPTS = 2
+
 
 def _format_passages(candidates: list[SearchResult]) -> str:
     return "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
@@ -31,27 +37,63 @@ async def answer_with_citations(
     cited (resolved from `candidates` by index), so a caller gets real
     chunk/document data to show a user — not just raw indices.
 
-    Raises `CitationValidationError` if the model cited an index outside
-    `candidates`' range — a hallucinated citation, caught here because
-    only this function knows how many candidates there actually were.
+    A hallucinated citation (an index outside `candidates`' range) gets
+    one corrective retry — the same philosophy as every other
+    structured-output failure in this project (M2's Gateway repair-retry),
+    just one layer up: M2's loop validates against a static Pydantic
+    schema with no idea how many candidates existed for this call, so
+    this specific check has to live here instead. Raises
+    `CitationValidationError` only after exhausting the repair attempts.
     """
     if not candidates:
         raise ValueError("answer_with_citations needs at least one candidate")
 
-    prompt = _registry.get("answer_with_citations", version=1).render(
-        query=query_text, passages=_format_passages(candidates)
-    )
+    messages = [
+        Message(
+            role=Role.USER,
+            content=_registry.get("answer_with_citations", version=1).render(
+                query=query_text, passages=_format_passages(candidates)
+            ),
+        )
+    ]
 
-    result = await gateway.generate_structured(
-        task_type=TaskType.ANSWER_WITH_CITATIONS,
-        messages=[Message(role=Role.USER, content=prompt)],
-        response_model=GroundedAnswer,
-    )
+    last_error: CitationValidationError | None = None
+    for _attempt in range(_MAX_CITATION_REPAIR_ATTEMPTS):
+        result = await gateway.generate_structured(
+            task_type=TaskType.ANSWER_WITH_CITATIONS,
+            messages=messages,
+            response_model=GroundedAnswer,
+        )
 
-    cited_results: list[SearchResult] = []
-    for citation in result.data.citations:
-        if not 0 <= citation.chunk_index < len(candidates):
-            raise CitationValidationError(citation.chunk_index, len(candidates))
-        cited_results.append(candidates[citation.chunk_index])
+        try:
+            cited_results = [
+                _resolve_citation(citation.chunk_index, candidates)
+                for citation in result.data.citations
+            ]
+        except CitationValidationError as exc:
+            last_error = exc
+            messages = [
+                *messages,
+                Message(role=Role.ASSISTANT, content=result.data.model_dump_json()),
+                Message(
+                    role=Role.USER,
+                    content=(
+                        f"Your citation chunk_index {exc.chunk_index} does not exist — "
+                        f"valid indices are 0 to {exc.candidate_count - 1}. Respond again "
+                        "with corrected citations pointing only to passages actually shown above."
+                    ),
+                ),
+            ]
+            continue
 
-    return result.data, cited_results
+        return result.data, cited_results
+
+    if last_error is None:  # pragma: no cover - the loop always sets this before falling through
+        raise RuntimeError("unreachable: citation repair loop exited with no error recorded")
+    raise last_error
+
+
+def _resolve_citation(chunk_index: int, candidates: list[SearchResult]) -> SearchResult:
+    if not 0 <= chunk_index < len(candidates):
+        raise CitationValidationError(chunk_index, len(candidates))
+    return candidates[chunk_index]

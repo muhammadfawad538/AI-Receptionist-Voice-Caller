@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from dispatch.db.models import Chunk, Document, Tenant
 from dispatch.db.tenant import tenant_session
+from dispatch.llm.types import ProviderUnavailableError
 from dispatch.rag.ingestion import ingest_document
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -32,7 +33,13 @@ class FakeEmbeddingProvider:
     async def embed_batch(self, texts: list[str]) -> list[list[float]]:
         self.calls.append(texts)
         if self._fail:
-            raise RuntimeError("simulated embedding outage")
+            # ProviderUnavailableError specifically, not a generic
+            # RuntimeError — that's the one exception type
+            # ingestion.ingest_document actually treats as "degrade
+            # gracefully"; a real provider outage is always this type
+            # (see dispatch.llm.providers._http), so simulating it any
+            # other way wouldn't exercise the real contract.
+            raise ProviderUnavailableError("fake", "simulated embedding outage")
         return [[0.1] * self._dimensions for _ in texts]
 
 

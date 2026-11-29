@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch.db.models import Chunk, Document
 from dispatch.llm.resilience import build_retrying
+from dispatch.llm.types import ProviderUnavailableError
 from dispatch.rag.chunking import chunk_text
 from dispatch.rag.embeddings import EmbeddingProvider
 
@@ -62,15 +63,20 @@ async def ingest_document(
     # ultimately fails (embedding=None) — see Chunk's own docstring: a
     # document partway through ingestion stays full-text searchable
     # rather than entirely broken.
+    #
+    # Catches ONLY ProviderUnavailableError — the one exception type that
+    # actually means "the provider failed, degrade gracefully" (see
+    # dispatch.llm.providers._http). A bare `except Exception` here would
+    # ALSO silently swallow a genuine programming bug (e.g. an
+    # AttributeError from a future code defect in embed_batch), making it
+    # look identical to normal graceful degradation instead of failing
+    # loudly in tests/CI where it belongs.
     try:
         embeddings: list[list[float]] | None = None
         async for attempt in build_retrying(max_attempts=3):
             with attempt:
                 embeddings = await embedding_provider.embed_batch([c.content for c in text_chunks])
-    except Exception:  # deliberately broad: ANY embedding
-        # failure must not abort ingestion of the text itself (see above);
-        # the specific exception type is already logged by lower layers'
-        # own error handling (see dispatch.llm.providers._http).
+    except ProviderUnavailableError:
         embeddings = None
 
     for i, text_chunk in enumerate(text_chunks):
