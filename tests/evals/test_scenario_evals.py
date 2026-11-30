@@ -310,6 +310,15 @@ async def test_a_normal_call_reaches_confirmed_with_a_grounded_diagnosis(
     assert final.booking_id is not None
     assert final.diagnosis_summary
 
+    # Known, accepted limitation (M8 staff review): this is a single real
+    # LLM-judge call with no replication, unlike T2's recall threshold,
+    # which was explicitly derived from repeated real runs. The v1->v2
+    # prompt fix in this same file's history was needed precisely
+    # because the judge disagreed on 2 of 3 identical real runs before
+    # recalibration — an occasional disagreement here on an otherwise
+    # sound diagnosis is read as judge noise worth re-running, not
+    # necessarily a real regression, especially since this job is
+    # already non-blocking (weekly, not on every PR — docs/adr/0016).
     reference = (_FIXTURES_DIR / "hvac_maintenance_checklist.txt").read_text(encoding="utf-8")
     judgment = await judge_groundedness(
         gateway, reference=reference, diagnosis=final.diagnosis_summary

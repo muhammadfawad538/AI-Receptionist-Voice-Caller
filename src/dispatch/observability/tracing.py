@@ -51,5 +51,29 @@ async def traced_span(
     # TypeError). That's fine here: starting/ending a span is local
     # bookkeeping, not I/O — the actual network send happens via
     # Langfuse's own background batching, not synchronously here.
+    #
+    # The try/except here is NOT optional decoration: Langfuse's span is
+    # built on `otel_tracer.start_as_current_span`, whose defaults are
+    # `record_exception=True, set_status_on_exception=True` (confirmed
+    # live against the installed SDK) and Langfuse never overrides
+    # either. Left alone, any exception that propagates through this
+    # block — e.g. ProviderUnavailableError, whose message can embed a
+    # raw provider response body — gets its full message and traceback
+    # auto-recorded as a span event and sent to Langfuse Cloud, directly
+    # contradicting this module's "metadata only" intent. Catching it
+    # here, recording only the exception's TYPE, and letting Langfuse's
+    # own `with` block exit without an exception in flight is what
+    # actually prevents that auto-recording from firing at all — then
+    # re-raising outside this function's own `with` block preserves the
+    # exact exception callers already handle (gateway.py's provider
+    # fallback, graph.py's node error paths), unchanged.
+    caught: BaseException | None = None
     with client.start_as_current_observation(name=name, as_type=as_type, **kwargs) as span:
-        yield span
+        try:
+            yield span
+        except BaseException as exc:
+            span.update(level="ERROR", status_message=type(exc).__name__)
+            caught = exc
+
+    if caught is not None:
+        raise caught

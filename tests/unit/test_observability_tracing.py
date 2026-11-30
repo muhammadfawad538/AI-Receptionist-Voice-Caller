@@ -55,3 +55,43 @@ async def test_traced_span_yields_a_real_span_when_client_is_configured() -> Non
             span.update(usage_details={"input": 10, "output": 5})
     finally:
         client.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_traced_span_still_raises_the_exact_exception_a_caller_raised() -> None:
+    """Confirms the PII-leak fix (re-raising outside Langfuse's own
+    `with` block, see tracing.py's long comment) doesn't change what a
+    caller sees: gateway.py's provider fallback and graph.py's node
+    error paths both depend on the ORIGINAL exception type and message
+    surviving unchanged.
+    """
+    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    try:
+        with pytest.raises(ValueError, match="raw secret value: do-not-leak-this"):
+            async with traced_span(client, "test-span"):
+                raise ValueError("raw secret value: do-not-leak-this")
+    finally:
+        client.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_traced_span_update_call_carries_only_the_exception_type_name() -> None:
+    """The actual PII-leak fix under test: the span itself must only
+    ever see the exception's TYPE NAME, never its message — the message
+    is exactly what a caller already builds from potentially-sensitive
+    content (ProviderUnavailableError's provider response body, a
+    pydantic ValidationError's raw input_value).
+    """
+    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    seen: dict[str, object] = {}
+    try:
+        with pytest.raises(RuntimeError):
+            async with traced_span(client, "test-span") as span:
+                assert span is not None
+                span.update = lambda **kwargs: seen.update(kwargs)  # type: ignore[method-assign]
+                raise RuntimeError("raw secret value: do-not-leak-this")
+    finally:
+        client.shutdown()
+
+    assert seen == {"level": "ERROR", "status_message": "RuntimeError"}
+    assert "do-not-leak-this" not in str(seen)

@@ -22,6 +22,11 @@ jobs:
   lint-type-test:
     name: Lint, type-check, test
     runs-on: ubuntu-latest
+    # Skipped on schedule/workflow_dispatch — those triggers exist only
+    # for eval-gate below, which doesn't `needs:` this job, so running
+    # it on the weekly cron would just burn CI minutes for no connected
+    # benefit.
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
@@ -88,4 +93,28 @@ jobs:
           GEMINI_FAST_MODEL: ${{ secrets.GEMINI_FAST_MODEL }}
           GROQ_FAST_MODEL: ${{ secrets.GROQ_FAST_MODEL }}
           APP_DATABASE_URL: ${{ secrets.APP_DATABASE_URL }}
-        run: uv run pytest -m eval -v
+        run: uv run pytest -m eval -v --junit-xml=eval-results.xml
+
+      - name: Fail loudly if every eval test was skipped
+        # Each eval file's own autouse fixture skips cleanly when a
+        # secret is missing (the right behavior for local dev without
+        # a full .env) — but a skip and a real pass both exit 0, so a
+        # missing/misconfigured repository secret would otherwise make
+        # this job look green FOREVER while verifying nothing. This
+        # step is what actually tells the two apart.
+        run: |
+          uv run python -c "
+          import sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse('eval-results.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          total = int(suite.get('tests', 0))
+          skipped = int(suite.get('skipped', 0))
+          print(f'{total} eval test(s) collected, {skipped} skipped')
+          if total == 0 or total == skipped:
+              print('every eval test was skipped — check that GEMINI_API_KEY, '
+                    'GROQ_API_KEY, GEMINI_FAST_MODEL, GROQ_FAST_MODEL, and '
+                    'APP_DATABASE_URL are all set as repository secrets.')
+              sys.exit(1)
+          "
