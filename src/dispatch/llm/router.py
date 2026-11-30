@@ -22,6 +22,10 @@ class TaskType(StrEnum):
     SELECT_PRICE_BOOK_ITEM = "select_price_book_item"
     PHRASE_TURN_RESPONSE = "phrase_turn_response"
     SUMMARIZE_CALL_HISTORY = "summarize_call_history"
+    # M8's own eval suite (tests/evals/test_scenario_evals.py) — an
+    # LLM-as-judge call is a real structured-output call like any other
+    # and belongs in the same routing table, not a special case.
+    JUDGE_GROUNDEDNESS = "judge_groundedness"
 
 
 class ModelTier(StrEnum):

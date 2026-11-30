@@ -35,6 +35,7 @@ _TASK_TIERS: dict[TaskType, ModelTier] = {
     TaskType.SELECT_PRICE_BOOK_ITEM: ModelTier.FAST,
     TaskType.PHRASE_TURN_RESPONSE: ModelTier.FAST,
     TaskType.SUMMARIZE_CALL_HISTORY: ModelTier.FAST,
+    TaskType.JUDGE_GROUNDEDNESS: ModelTier.FAST,
 }
 
 
