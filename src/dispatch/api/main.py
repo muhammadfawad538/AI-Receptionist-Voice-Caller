@@ -22,6 +22,7 @@ from dispatch.api.health import router as health_router
 from dispatch.api.ws.call import router as call_ws_router
 from dispatch.config import Settings, get_settings
 from dispatch.db.session import create_engine, create_session_factory
+from dispatch.guardrails.rate_limit import RateLimiter
 from dispatch.llm.factory import GatewayConfigurationError, build_gateway
 from dispatch.observability.logging import configure_logging, log_context
 from dispatch.rag.embeddings import GeminiEmbeddingProvider
@@ -101,6 +102,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.gemini_api_key is not None
         else None
     )
+
+    # Always constructed (not Optional like the pieces above) — RateLimiter
+    # itself handles "Upstash not configured" by failing open, so there's
+    # no "not configured" state for callers to special-case.
+    app.state.rate_limiter = RateLimiter(settings)
 
     yield
 

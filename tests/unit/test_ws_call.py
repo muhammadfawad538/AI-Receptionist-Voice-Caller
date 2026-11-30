@@ -24,6 +24,17 @@ PROPERTY_ID = uuid.uuid4()
 _WS_URL = f"/ws/call/{CALL_ID}?tenant_id={TENANT_ID}&property_id={PROPERTY_ID}"
 
 
+class _AlwaysAllowRateLimiter:
+    """rate_limiter.allow() is called directly by call_websocket itself
+    (not inside the mocked-out _run_turn), so unlike session_factory/
+    gateway/embedder below, a bare sentinel object won't do here — it
+    actually needs a working `allow()` method.
+    """
+
+    async def allow(self, _tenant_id: str) -> bool:
+        return True
+
+
 def _app_with_fake_dependencies() -> object:
     app = create_app()
     app.state.engine = None
@@ -33,6 +44,7 @@ def _app_with_fake_dependencies() -> object:
     app.state.session_factory = object()
     app.state.gateway = object()
     app.state.embedder = object()
+    app.state.rate_limiter = _AlwaysAllowRateLimiter()
     return app
 
 

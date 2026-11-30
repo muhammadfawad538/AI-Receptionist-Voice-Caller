@@ -34,7 +34,9 @@ from dispatch.api.ws.schemas import (
 )
 from dispatch.db.models import Call
 from dispatch.db.tenant import tenant_session
+from dispatch.guardrails.pii import safe_exception_summary
 from dispatch.llm.gateway import Gateway
+from dispatch.llm.types import AllProvidersExhaustedError, ProviderUnavailableError
 from dispatch.memory.summarization import build_call_context
 from dispatch.memory.turns import AGENT_ROLE, CALLER_ROLE, record_call_turn
 from dispatch.observability.logging import log_context
@@ -194,20 +196,42 @@ async def _run_turn(
             logger.info("turn_cancelled", extra={"turn_id": turn_id})
             await websocket.send_json(ResponseCancelledMessage(turn_id=turn_id).model_dump())
             raise
-        except Exception:
-            # NOTE (found in M5 staff review, deferred to M7): logger.exception's
-            # automatic traceback/message formatting is NOT covered by
-            # observability.logging's _FORBIDDEN_KEYS guard — that only
-            # filters extra= keys, not the formatted exception text. This
-            # is the first call site where customer_question (raw caller
-            # speech) flows through CallState/state_snapshot, so a future
-            # schema mismatch surfacing as a ValidationError here (which
-            # embeds the offending value in its own message) could leak
-            # caller speech into a structured log around the existing PII
-            # guard. Real, content-aware redaction is M7's job; this is a
-            # latent risk today, not a confirmed leak, since no such
-            # mismatch currently occurs.
-            logger.exception("turn_failed", extra={"turn_id": turn_id})
+        except (AllProvidersExhaustedError, ProviderUnavailableError) as exc:
+            # Graceful, specific degradation (M7, docs/adr/0015) — every
+            # LLM provider being down is a real, if rare, failure mode,
+            # and a caller should hear something closer to "we'll call
+            # you back" than a generic technical error. Catches BOTH: the
+            # Gateway's own fallback-exhaustion (AllProvidersExhaustedError)
+            # AND a bare ProviderUnavailableError from the embedding call,
+            # which doesn't go through the Gateway's multi-provider
+            # fallback chain at all — found while writing this module's
+            # own real test for the outage path, not assumed.
+            logger.error(
+                "turn_failed_all_providers_down",
+                extra={"turn_id": turn_id, "error_summary": safe_exception_summary(exc)},
+            )
+            await websocket.send_json(
+                ErrorMessage(
+                    message=(
+                        "I'm having trouble connecting to our system right now. "
+                        "I'll have someone from our team follow up with you shortly."
+                    )
+                ).model_dump()
+            )
+        except Exception as exc:
+            # safe_exception_summary (M7, docs/adr/0015) closes the exact
+            # PII-logging gap M5's staff review found: logger.exception's
+            # automatic formatting isn't covered by the _FORBIDDEN_KEYS
+            # guard, since that only inspects extra= keys, never the
+            # exception's own str(). A ValidationError specifically
+            # embeds its raw offending value there — customer_question
+            # (raw caller speech) is the one field in CallState that
+            # could realistically surface this way on a future schema
+            # mismatch.
+            logger.error(
+                "turn_failed",
+                extra={"turn_id": turn_id, "error_summary": safe_exception_summary(exc)},
+            )
             await websocket.send_json(
                 ErrorMessage(message="Something went wrong on this turn.").model_dump()
             )
@@ -224,7 +248,8 @@ async def call_websocket(
     session_factory = getattr(websocket.app.state, "session_factory", None)
     gateway = getattr(websocket.app.state, "gateway", None)
     embedder = getattr(websocket.app.state, "embedder", None)
-    if session_factory is None or gateway is None or embedder is None:
+    rate_limiter = getattr(websocket.app.state, "rate_limiter", None)
+    if session_factory is None or gateway is None or embedder is None or rate_limiter is None:
         await websocket.close(code=1011, reason="server not fully configured")
         return
 
@@ -247,6 +272,19 @@ async def call_websocket(
                 current_task.cancel()
 
             if isinstance(message, BargeInMessage):
+                continue
+
+            # Checked only for a real transcript, never for barge-in —
+            # a barge-in doesn't consume any LLM budget, so limiting it
+            # would just be an extra way to block a caller for free.
+            if not await rate_limiter.allow(str(tenant_id)):
+                await websocket.send_json(
+                    ErrorMessage(
+                        message=(
+                            "We're experiencing high demand right now — please try again shortly."
+                        )
+                    ).model_dump()
+                )
                 continue
 
             turn_id = str(uuid.uuid4())

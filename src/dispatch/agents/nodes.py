@@ -20,6 +20,7 @@ from dispatch.agents.persistence import persist_call_state
 from dispatch.agents.schemas import NoMatchingPriceBookItemError, SelectedPriceBookItem
 from dispatch.agents.state import CallStage, CallState
 from dispatch.db.models import Job
+from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
@@ -136,8 +137,8 @@ class CallNodes:
             return state
 
         state.record_llm_call()
-        prompt = _registry.get("select_price_book_item", version=1).render(
-            diagnosis=state.diagnosis_summary or "",
+        prompt = _registry.get("select_price_book_item", version=2).render(
+            diagnosis=wrap_untrusted("Diagnosed issue", state.diagnosis_summary or ""),
             price_book=_format_price_book(list(price_book)),
         )
         result = await self._gateway.generate_structured(

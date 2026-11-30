@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch.agents.state import CallState
 from dispatch.db.models import CallTurn
+from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
@@ -52,9 +53,12 @@ def _format_turns(turns: list[CallTurn]) -> str:
 async def _summarize_turns(
     gateway: Gateway, turns: list[CallTurn], *, previous_summary: str | None
 ) -> str:
-    prompt = _registry.get("summarize_call_history", version=2).render(
-        previous_summary=previous_summary or "(none yet — this is the first summary for this call)",
-        transcript=_format_turns(turns),
+    prompt = _registry.get("summarize_call_history", version=3).render(
+        previous_summary=wrap_untrusted(
+            "Summary so far",
+            previous_summary or "(none yet — this is the first summary for this call)",
+        ),
+        transcript=wrap_untrusted("New turns to incorporate", _format_turns(turns)),
     )
     result = await gateway.generate_structured(
         task_type=TaskType.SUMMARIZE_CALL_HISTORY,

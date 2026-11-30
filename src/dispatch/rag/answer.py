@@ -8,6 +8,7 @@ cited chunk_index actually corresponds to a real candidate.
 
 from __future__ import annotations
 
+from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
@@ -25,7 +26,11 @@ _MAX_CITATION_REPAIR_ATTEMPTS = 2
 
 
 def _format_passages(candidates: list[SearchResult]) -> str:
-    return "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
+    # Wrapped ONCE around the whole block — see rerank.py's identical
+    # reasoning (docs/adr/0015): the numbered [i] citation scheme must
+    # stay intact inside the delimiters.
+    numbered = "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
+    return wrap_untrusted("Retrieved document passages", numbered)
 
 
 _NO_CUSTOMER_CONTEXT = "(no history on file for this property)"
@@ -63,10 +68,12 @@ async def answer_with_citations(
     messages = [
         Message(
             role=Role.USER,
-            content=_registry.get("answer_with_citations", version=2).render(
-                query=query_text,
+            content=_registry.get("answer_with_citations", version=3).render(
+                query=wrap_untrusted("Customer's spoken question", query_text),
                 passages=_format_passages(candidates),
-                customer_context=customer_context or _NO_CUSTOMER_CONTEXT,
+                customer_context=wrap_untrusted(
+                    "Property history on file", customer_context or _NO_CUSTOMER_CONTEXT
+                ),
             ),
         )
     ]

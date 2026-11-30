@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 
 from dispatch.agents.state import CallState
+from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
@@ -23,9 +24,13 @@ _registry = PromptRegistry()
 
 
 def _facts_for_prompt(state: CallState) -> str:
+    # Most of these facts are internally derived (stage, amounts, the
+    # selected technician/time) — only diagnosis_summary ultimately
+    # traces back to caller/document content, so only that one line
+    # gets wrapped, not the whole block (docs/adr/0015).
     lines = [f"stage: {state.stage.value}"]
     if state.diagnosis_summary:
-        lines.append(f"diagnosis: {state.diagnosis_summary}")
+        lines.append(wrap_untrusted("diagnosis", state.diagnosis_summary))
     if state.quoted_amount is not None:
         lines.append(f"quoted_amount: ${state.quoted_amount}")
     if state.selected_technician_name:
@@ -53,9 +58,11 @@ def phrase_turn_response(
     approval wait), so the agent doesn't repeat itself identically or
     sound like it has no memory of what was just said moments ago.
     """
-    prompt = _registry.get("phrase_turn_response", version=2).render(
+    prompt = _registry.get("phrase_turn_response", version=3).render(
         facts=_facts_for_prompt(state),
-        prior_turns=prior_turns_context or _NO_PRIOR_TURNS,
+        prior_turns=wrap_untrusted(
+            "Earlier turns in this call", prior_turns_context or _NO_PRIOR_TURNS
+        ),
     )
     return gateway.generate_stream(
         task_type=TaskType.PHRASE_TURN_RESPONSE,

@@ -7,6 +7,7 @@ the cost of being slower and less precise than a purpose-built reranker.
 
 from __future__ import annotations
 
+from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
 from dispatch.llm.prompts import PromptRegistry
 from dispatch.llm.router import TaskType
@@ -18,7 +19,12 @@ _registry = PromptRegistry()
 
 
 def _format_passages(candidates: list[SearchResult]) -> str:
-    return "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
+    # Wrapped ONCE around the whole block, not per-passage — the numbered
+    # [i] citation scheme the prompt and answer_with_citations both rely
+    # on has to stay intact inside the delimiters, not be split across
+    # several separate wraps (see docs/adr/0015).
+    numbered = "\n\n".join(f"[{i}] {c.content}" for i, c in enumerate(candidates))
+    return wrap_untrusted("Retrieved document passages", numbered)
 
 
 async def rerank_candidates(
@@ -33,8 +39,9 @@ async def rerank_candidates(
     if not candidates:
         return []
 
-    prompt = _registry.get("rerank_chunks", version=1).render(
-        query=query_text, passages=_format_passages(candidates)
+    prompt = _registry.get("rerank_chunks", version=2).render(
+        query=wrap_untrusted("Customer's spoken question", query_text),
+        passages=_format_passages(candidates),
     )
 
     result = await gateway.generate_structured(

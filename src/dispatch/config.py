@@ -88,6 +88,19 @@ class Settings(BaseSettings):
     db_pool_size: int = 5
     db_max_overflow: int = 5
 
+    # --- Rate limiting (M7, docs/adr/0015) ---
+    # Optional, same pattern as the LLM provider keys above: fails OPEN
+    # (no rate limiting, clearly logged) rather than refusing to start,
+    # since this is a portfolio deployment where Upstash may not be set
+    # up yet — a missing guardrail that's visible beats a crash.
+    upstash_redis_rest_url: str | None = Field(default=None)
+    upstash_redis_rest_token: SecretStr | None = Field(default=None)
+    # Per-tenant, not global (see the M7 learning-log entry on why): one
+    # tenant's spike must not exhaust the free-tier LLM budget every
+    # other tenant depends on.
+    rate_limit_requests_per_window: int = 20
+    rate_limit_window_seconds: int = 60
+
 
 @lru_cache
 def get_settings() -> Settings:
