@@ -137,7 +137,7 @@ class CallNodes:
             return state
 
         state.record_llm_call()
-        prompt = _registry.get("select_price_book_item", version=2).render(
+        prompt = _registry.get("select_price_book_item", version=3).render(
             diagnosis=wrap_untrusted("Diagnosed issue", state.diagnosis_summary or ""),
             price_book=_format_price_book(list(price_book)),
         )

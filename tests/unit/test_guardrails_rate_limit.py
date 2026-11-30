@@ -97,6 +97,30 @@ async def test_fails_open_on_an_unexpected_response_shape() -> None:
 
 
 @pytest.mark.asyncio
+async def test_fails_open_on_upstashs_own_documented_per_command_error_shape() -> None:
+    """Upstash's REAL documented failure mode: a 200 OK whose pipeline
+    response has {"error": ...} instead of {"result": ...} for a given
+    command (e.g. a wrong-type or auth issue at the Redis level, not an
+    HTTP-level failure) — a different shape than the generic malformed
+    response above, and the one actually worth proving by name.
+    """
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, json=[{"error": "WRONGTYPE Operation against a key"}, {"result": 1}]
+        )
+    )
+    limiter = RateLimiter(
+        _settings(
+            upstash_redis_rest_url="https://fake.upstash.io",
+            upstash_redis_rest_token="fake-token",  # noqa: S106
+        ),
+        client=httpx.AsyncClient(transport=transport),
+    )
+
+    assert await limiter.allow("tenant-a") is True
+
+
+@pytest.mark.asyncio
 async def test_different_tenants_get_different_keys() -> None:
     """The actual per-tenant guarantee from docs/adr/0015 — this test
     asserts on the REQUEST sent, since a fake transport can't maintain

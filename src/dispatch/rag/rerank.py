@@ -39,7 +39,7 @@ async def rerank_candidates(
     if not candidates:
         return []
 
-    prompt = _registry.get("rerank_chunks", version=2).render(
+    prompt = _registry.get("rerank_chunks", version=3).render(
         query=wrap_untrusted("Customer's spoken question", query_text),
         passages=_format_passages(candidates),
     )

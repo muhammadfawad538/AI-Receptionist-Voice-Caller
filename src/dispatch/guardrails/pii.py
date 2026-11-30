@@ -8,11 +8,22 @@ Scoped to the SPECIFIC, identified mechanism: `pydantic.ValidationError`
 embeds the raw offending value (`input_value=...`) directly in its own
 `str()`, and `customer_question` (raw caller speech) is the one field in
 this codebase that could realistically end up there if a future schema
-mismatch occurred on it. Every custom exception type elsewhere in this
+mismatch occurred on it. Most other custom exception types in this
 project (`SkuNotFoundError`, `SlotAlreadyBookedError`,
-`CitationValidationError`, etc.) was deliberately designed with
+`CitationValidationError`, etc.) were deliberately designed with
 non-PII-bearing messages from the start — this module doesn't try to
 solve every hypothetical future leak, only the one actually found.
+
+ONE NAMED EXCEPTION to that "non-PII-bearing by design" claim:
+`llm.types.LLMError` and its subclasses (`ProviderUnavailableError`,
+etc.) are explicitly documented, by their OWN class docstring, to embed
+a raw provider HTTP response body — a DIFFERENT, already-accepted M2
+decision ("that's fine for logs"), not something this function
+re-examines or newly covers. Calling `safe_exception_summary` on one of
+those falls through to the generic `type(exc).__name__: str(exc)[:200]`
+branch below, which still carries that pre-existing, provider-authored
+(not caller-authored) content — consistent with M2's own decision, not
+a gap this fix leaves open.
 """
 
 from __future__ import annotations

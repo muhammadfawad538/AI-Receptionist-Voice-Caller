@@ -53,7 +53,7 @@ def _format_turns(turns: list[CallTurn]) -> str:
 async def _summarize_turns(
     gateway: Gateway, turns: list[CallTurn], *, previous_summary: str | None
 ) -> str:
-    prompt = _registry.get("summarize_call_history", version=3).render(
+    prompt = _registry.get("summarize_call_history", version=4).render(
         previous_summary=wrap_untrusted(
             "Summary so far",
             previous_summary or "(none yet — this is the first summary for this call)",

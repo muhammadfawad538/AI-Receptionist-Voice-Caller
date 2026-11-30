@@ -58,7 +58,7 @@ def phrase_turn_response(
     approval wait), so the agent doesn't repeat itself identically or
     sound like it has no memory of what was just said moments ago.
     """
-    prompt = _registry.get("phrase_turn_response", version=3).render(
+    prompt = _registry.get("phrase_turn_response", version=4).render(
         facts=_facts_for_prompt(state),
         prior_turns=wrap_untrusted(
             "Earlier turns in this call", prior_turns_context or _NO_PRIOR_TURNS
