@@ -101,6 +101,15 @@ class Settings(BaseSettings):
     rate_limit_requests_per_window: int = 20
     rate_limit_window_seconds: int = 60
 
+    # --- Tracing (M8, docs/adr/0016) ---
+    # Optional, same fail-gracefully pattern as every other provider in
+    # this project — committed to the stack since M0 (ADR 0001) and never
+    # actually wired in until now. Langfuse Cloud's EU region by default;
+    # US-region accounts need LANGFUSE_HOST set explicitly.
+    langfuse_public_key: str | None = Field(default=None)
+    langfuse_secret_key: SecretStr | None = Field(default=None)
+    langfuse_host: str = "https://cloud.langfuse.com"
+
 
 @lru_cache
 def get_settings() -> Settings:

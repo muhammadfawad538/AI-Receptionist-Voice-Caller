@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 import pytest
+from langfuse import Langfuse
 from pydantic import BaseModel
 from tenacity import AsyncRetrying
 
@@ -305,3 +306,24 @@ async def test_unknown_task_type_routing_error_propagates() -> None:
 def test_gateway_requires_at_least_one_provider() -> None:
     with pytest.raises(ValueError, match="at least one provider"):
         Gateway([], _router())
+
+
+@pytest.mark.asyncio
+async def test_a_configured_tracer_does_not_change_the_actual_result() -> None:
+    """M8's tracing wiring (docs/adr/0016) must be purely observational
+    — a real (fake-credentialed) tracer configured on the Gateway must
+    not change what generate_structured actually returns.
+    """
+    primary = FakeProvider("primary", [{"value": "ok"}])
+    tracer = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    try:
+        gateway = Gateway([primary], _router(), retrying_factory=_no_delay(), tracer=tracer)
+
+        result = await gateway.generate_structured(
+            task_type=TaskType.CLASSIFY_CALL_INTENT, messages=MESSAGES, response_model=_Result
+        )
+
+        assert result.data.value == "ok"
+        assert result.provider == "primary"
+    finally:
+        tracer.shutdown()

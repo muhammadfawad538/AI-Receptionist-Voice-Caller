@@ -14,8 +14,10 @@ hung up" safe — see the M4 learning-log entry.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Coroutine
 from typing import Any
 
+from langfuse import Langfuse
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +25,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dispatch.agents.nodes import CallNodes
 from dispatch.agents.state import CallStage, CallState
 from dispatch.llm.gateway import Gateway
+from dispatch.observability.tracing import traced_span
 from dispatch.rag.embeddings import EmbeddingProvider
+
+_NodeFn = Callable[[CallState], Coroutine[Any, Any, CallState]]
+
+
+def _traced(tracer: Langfuse | None, node_name: str, node_fn: _NodeFn) -> _NodeFn:
+    """Wraps a node function in its own span (docs/adr/0016) — nests
+    under the SAME trace as any LLM calls the node makes (the Gateway
+    creates those), via OTel's own context propagation, giving the full
+    per-call waterfall: which nodes ran, which LLM calls each one made,
+    how long each took. Metadata only (call_id, stage) — never state
+    content, same reasoning as the Gateway's own tracing.
+    """
+
+    async def wrapped(state: CallState) -> CallState:
+        async with traced_span(
+            tracer,
+            f"node.{node_name}",
+            as_type="span",
+            metadata={"call_id": str(state.call_id), "stage": state.stage.value},
+        ):
+            return await node_fn(state)
+
+    return wrapped
+
 
 _STAGE_TO_NODE: dict[CallStage, str] = {
     CallStage.GREETING: "greet",
@@ -68,14 +95,24 @@ def build_call_graph(
     session: AsyncSession, gateway: Gateway, embedder: EmbeddingProvider
 ) -> CompiledStateGraph[CallState, Any, Any, Any]:
     nodes = CallNodes(session, gateway, embedder)
+    tracer = gateway.tracer
 
+    # Every add_node call below carries a mypy suppression: LangGraph's
+    # overloaded stub resolves a bound method (CallNodes.greet etc.)
+    # against its Runnable/_Node variants fine, but NOT a structurally
+    # identical closure one level removed (_traced's `wrapped`) — a
+    # mypy generic-inference quirk in a third-party stub, not a real
+    # type error. Verified at runtime: the graph compiles and runs
+    # identically either way (confirmed live before adding these).
     graph = StateGraph(CallState)
-    graph.add_node("greet", nodes.greet)
-    graph.add_node("diagnose", nodes.diagnose)
-    graph.add_node("quote", nodes.quote)
-    graph.add_node("check_availability", nodes.check_availability_node)
-    graph.add_node("await_approval", nodes.await_approval)
-    graph.add_node("book", nodes.book)
+    graph.add_node("greet", _traced(tracer, "greet", nodes.greet))  # type: ignore[call-overload]
+    graph.add_node("diagnose", _traced(tracer, "diagnose", nodes.diagnose))  # type: ignore[call-overload]
+    graph.add_node("quote", _traced(tracer, "quote", nodes.quote))  # type: ignore[call-overload]
+    graph.add_node(
+        "check_availability", _traced(tracer, "check_availability", nodes.check_availability_node)
+    )  # type: ignore[call-overload]
+    graph.add_node("await_approval", _traced(tracer, "await_approval", nodes.await_approval))  # type: ignore[call-overload]
+    graph.add_node("book", _traced(tracer, "book", nodes.book))  # type: ignore[call-overload]
 
     graph.add_conditional_edges(
         START,

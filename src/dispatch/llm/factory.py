@@ -13,6 +13,7 @@ from dispatch.llm.protocol import LLMProvider
 from dispatch.llm.providers.gemini import GeminiProvider
 from dispatch.llm.providers.groq import GroqProvider
 from dispatch.llm.router import ModelTier, Router, TaskType
+from dispatch.observability.tracing import build_langfuse_client
 
 # Every task type routes to the FAST tier for now. A REASONING tier and
 # its own task-type entries get added here when a module that needs a
@@ -81,4 +82,10 @@ def build_gateway(settings: Settings) -> Gateway:
         )
 
     router = Router(task_tiers=_TASK_TIERS, provider_models=provider_models)
-    return Gateway(providers, router)
+    # Built here, not accepted as a parameter — every existing call site
+    # (M3-M7's own real end-to-end tests included) gets tracing for free
+    # the moment LANGFUSE_* is configured, with zero changes elsewhere,
+    # the same "fails gracefully, no special-casing at call sites"
+    # pattern as every other optional provider (docs/adr/0016).
+    tracer = build_langfuse_client(settings)
+    return Gateway(providers, router, tracer=tracer)

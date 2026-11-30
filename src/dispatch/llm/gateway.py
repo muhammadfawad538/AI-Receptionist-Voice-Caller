@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 
+from langfuse import Langfuse
 from pydantic import BaseModel
 from tenacity import AsyncRetrying
 
@@ -33,6 +34,7 @@ from dispatch.llm.types import (
     StructuredOutputError,
     StructuredOutputValidationError,
 )
+from dispatch.observability.tracing import traced_span
 
 # Caps how much of a malformed response gets echoed back into the repair
 # conversation. A model that malfunctions by producing a very large or
@@ -51,6 +53,7 @@ class Gateway:
         max_repair_attempts: int = 2,
         retrying_factory: Callable[[], AsyncRetrying] = build_retrying,
         circuit_breaker_factory: Callable[[], CircuitBreaker] = CircuitBreaker,
+        tracer: Langfuse | None = None,
     ) -> None:
         if not providers:
             raise ValueError("Gateway needs at least one provider")
@@ -58,12 +61,22 @@ class Gateway:
         self._router = router
         self._max_repair_attempts = max_repair_attempts
         self._retrying_factory = retrying_factory
+        self._tracer = tracer
         # One breaker per provider, keyed by name — a provider's recent
         # health is tracked across every call through this gateway
         # instance, not reset each time.
         self._breakers: dict[str, CircuitBreaker] = {
             provider.name: circuit_breaker_factory() for provider in providers
         }
+
+    @property
+    def tracer(self) -> Langfuse | None:
+        """Exposed so other code (the call graph) can create its own
+        spans that correctly nest under the SAME trace as this Gateway's
+        own LLM-call spans — OTel's context propagation groups them
+        together automatically as long as the same client is used.
+        """
+        return self._tracer
 
     async def generate_structured[T: BaseModel](
         self,
@@ -84,7 +97,12 @@ class Gateway:
             model = self._router.model_for(task_type, provider.name)
             try:
                 result = await self._call_with_repair_retry(
-                    provider, messages, response_model, model, max_tokens
+                    provider,
+                    messages,
+                    response_model,
+                    model,
+                    max_tokens=max_tokens,
+                    task_type=task_type,
                 )
             except ProviderUnavailableError as exc:
                 # Transient and this provider's own retries (tenacity) are
@@ -167,7 +185,9 @@ class Gateway:
         messages: list[Message],
         response_model: type[T],
         model: str,
+        *,
         max_tokens: int | None,
+        task_type: TaskType,
     ) -> StructuredGenerationResult[T]:
         attempt_messages = list(messages)
         last_validation_error = ""
@@ -184,12 +204,37 @@ class Gateway:
                 # falls back to the next provider.
                 async for attempt in retrying:
                     with attempt:
-                        result = await provider.generate_structured(
-                            messages=attempt_messages,
-                            response_model=response_model,
+                        # Metadata only — provider/model/token counts,
+                        # NEVER the actual message/output content. Those
+                        # carry caller speech and untrusted document
+                        # content this project has been deliberately
+                        # careful about since M7; sending it to a
+                        # third-party tracing service is a data-sharing
+                        # decision this ADR does not make (docs/adr/0016).
+                        async with traced_span(
+                            self._tracer,
+                            f"llm.{task_type.value}",
+                            as_type="generation",
                             model=model,
-                            max_tokens=max_tokens,
-                        )
+                            metadata={"provider": provider.name},
+                        ) as span:
+                            result = await provider.generate_structured(
+                                messages=attempt_messages,
+                                response_model=response_model,
+                                model=model,
+                                max_tokens=max_tokens,
+                            )
+                            if span is not None and result.usage is not None:
+                                span.update(
+                                    usage_details={
+                                        k: v
+                                        for k, v in {
+                                            "input": result.usage.prompt_tokens,
+                                            "output": result.usage.completion_tokens,
+                                        }.items()
+                                        if v is not None
+                                    }
+                                )
             except StructuredOutputValidationError as exc:
                 last_validation_error = exc.validation_error
                 truncated_response = exc.raw_response[:_MAX_RAW_RESPONSE_CHARS_IN_REPAIR_PROMPT]

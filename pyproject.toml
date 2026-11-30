@@ -9,6 +9,7 @@ dependencies = [
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
+    "langfuse>=5.2.0",
     "langgraph>=1.2.24",
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
