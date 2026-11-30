@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly, not on every push/PR (M8 T4, docs/adr/0016) — the eval
+    # suite costs real Gemini/Groq calls and needs a real database, so
+    # it stays off the path that blocks merging and runs deliberately,
+    # the same free-tier-friendly reasoning as everywhere else in this
+    # project. Also runnable on demand via workflow_dispatch below.
+    - cron: "0 6 * * 1"
+  workflow_dispatch: {}
 
 # Cancel superseded runs on the same branch/PR to save free CI minutes.
 concurrency:
@@ -41,8 +49,43 @@ jobs:
     name: Docker build
     runs-on: ubuntu-latest
     needs: lint-type-test
+    # Skipped on the schedule/workflow_dispatch triggers that exist only
+    # to run eval-gate below — a docker build on every eval run would
+    # burn free CI minutes for a check this job has nothing to do with.
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
 
       - name: Build image
         run: docker build -t dispatch:ci .
+
+  eval-gate:
+    name: Eval gate (retrieval + scenario, real providers)
+    runs-on: ubuntu-latest
+    # Deliberately NOT in `needs:` for docker-build and NOT triggered by
+    # push/pull_request — see the `schedule:` comment above. Requires
+    # GEMINI_API_KEY, GROQ_API_KEY, GEMINI_FAST_MODEL, GROQ_FAST_MODEL,
+    # and APP_DATABASE_URL as repository secrets (same names as
+    # .env.example) to actually run; skips cleanly without them via each
+    # eval file's own `_require_*` autouse fixture, the same pattern
+    # integration tests already use locally.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Pytest (eval suites — real Gemini/Groq calls, real database)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_FAST_MODEL: ${{ secrets.GEMINI_FAST_MODEL }}
+          GROQ_FAST_MODEL: ${{ secrets.GROQ_FAST_MODEL }}
+          APP_DATABASE_URL: ${{ secrets.APP_DATABASE_URL }}
+        run: uv run pytest -m eval -v

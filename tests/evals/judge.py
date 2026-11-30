@@ -40,7 +40,7 @@ async def judge_groundedness(
     messages = [
         Message(
             role=Role.USER,
-            content=_registry.get("judge_groundedness", version=1).render(
+            content=_registry.get("judge_groundedness", version=2).render(
                 reference=wrap_untrusted("Reference document", reference),
                 diagnosis=wrap_untrusted("Diagnosis to check", diagnosis),
             ),
