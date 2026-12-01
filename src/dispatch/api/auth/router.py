@@ -84,16 +84,26 @@ async def login(
     except AuthNotConfiguredError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    # Browsers refuse to set/send `Secure` cookies over plain HTTP, which
+    # would silently break every local-dev login over http://localhost if
+    # this were hardcoded True — local dev's dashboard/API pair (both on
+    # "localhost", different ports) counts as same-site regardless, so
+    # `Lax` always works there. The deployed pair (dashboard on Cloudflare
+    # Workers, API behind a Cloudflare Tunnel, docs/adr/0021) are
+    # DIFFERENT sites, not just different ports — `Lax` cookies are never
+    # sent on a cross-site fetch()/XHR (only on a top-level navigation),
+    # so every authenticated call after login would silently look
+    # unauthenticated. `SameSite=None` is what actually allows a
+    # cross-site fetch to carry the cookie, and the spec requires `Secure`
+    # whenever `None` is used — the same `is_production` flag already
+    # decides both correctly together.
+    is_production = settings.environment == Environment.PRODUCTION
     response.set_cookie(
         key=settings.jwt_cookie_name,
         value=token,
         httponly=True,
-        # Browsers refuse to set/send `Secure` cookies over plain HTTP, which
-        # would silently break every local-dev login over http://localhost
-        # if this were hardcoded True. Production is always HTTPS (Cloud
-        # Run terminates TLS for us) so this is never a real trade-off.
-        secure=settings.environment == Environment.PRODUCTION,
-        samesite="lax",
+        secure=is_production,
+        samesite="none" if is_production else "lax",
         max_age=settings.jwt_access_token_minutes * 60,
     )
     return LoginResponse(
@@ -128,4 +138,13 @@ async def logout(
     # see api/approvals.py). Correct here too, just never wrongly named.
     _csrf_checked: None = Depends(require_csrf),
 ) -> None:
-    response.delete_cookie(key=settings.jwt_cookie_name)
+    # Must mirror login's secure/samesite exactly: a SameSite=None delete
+    # directive without Secure is itself rejected by the browser entirely
+    # (same spec rule as the cookie it's clearing), which would leave the
+    # original session cookie in place instead of logging anyone out.
+    is_production = settings.environment == Environment.PRODUCTION
+    response.delete_cookie(
+        key=settings.jwt_cookie_name,
+        secure=is_production,
+        samesite="none" if is_production else "lax",
+    )
