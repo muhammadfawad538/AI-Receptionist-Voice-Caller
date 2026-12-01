@@ -1,6 +1,8 @@
 # 0019. Self-host the API via Cloudflare Tunnel (no card-free PaaS survived contact with reality)
 
-- Status: Accepted (supersedes 0018's Render decision entirely)
+- Status: Superseded by 0020 — Hugging Face Spaces' free Docker tier
+  turned out to give a stable URL with no card AND no dependency on the
+  developer's own (low-spec) machine, which this ADR couldn't offer.
 - Date: 2026-12-01
 - Module: M9
 
