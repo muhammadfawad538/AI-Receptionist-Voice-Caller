@@ -29,7 +29,8 @@ COPY --from=builder --chown=app:app /app /app
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PORT=8000
 
 USER app
 
@@ -39,7 +40,10 @@ EXPOSE 8000
 # whether to consider the container healthy should answer "is the process
 # up", not "is the database reachable" — a DB blip restarting the
 # container would make an outage worse, not better (see api/health.py).
+# Reads $PORT, not a literal 8000: a PaaS (Render, Cloud Run, ...)
+# assigns the listening port via that env var, overriding the default
+# above — both this check and CMD below have to track whatever it set.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')" || exit 1
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://localhost:' + os.environ['PORT'] + '/health/live')" || exit 1
 
-CMD ["uvicorn", "dispatch.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "uvicorn dispatch.api.main:app --host 0.0.0.0 --port ${PORT}"]
