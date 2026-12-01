@@ -48,6 +48,10 @@
 
   <script>
     const WS_HOST = window.location.host;
+    // Browsers block constructing a plain ws:// connection from a page
+    // loaded over https:// (mixed content) — must match the page's own
+    // scheme. Local dev over plain http:// still gets ws:, unchanged.
+    const WS_SCHEME = window.location.protocol === "https:" ? "wss:" : "ws:";
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     // Whatever scripts/seed_demo_data.py --tenant-id <...> last seeded.
@@ -114,7 +118,7 @@
         return;
       }
 
-      const url = `ws://${WS_HOST}/ws/call/${callId()}?tenant_id=${tenantId}&property_id=${propertyId}&is_emergency=${isEmergency}`;
+      const url = `${WS_SCHEME}//${WS_HOST}/ws/call/${callId()}?tenant_id=${tenantId}&property_id=${propertyId}&is_emergency=${isEmergency}`;
       ws = new WebSocket(url);
 
       ws.onopen = () => {
