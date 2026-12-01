@@ -10,7 +10,32 @@ import type {
   PendingApproval,
 } from "../types";
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+// Runtime-configurable, not just a build-time env var (docs/adr/0019):
+// the API is self-hosted behind a Cloudflare Tunnel whose URL changes on
+// every restart, so a value baked in at `npm run build` would go stale
+// the moment the tunnel restarts. localStorage is safe to use for this —
+// it's a public URL, not a secret (contrast the CSRF token above, which
+// deliberately never touches storage).
+const API_BASE_URL_STORAGE_KEY = "dispatch.apiBaseUrl";
+
+export function getApiBaseUrl(): string {
+  try {
+    const stored = localStorage.getItem(API_BASE_URL_STORAGE_KEY);
+    if (stored) return stored;
+  } catch {
+    // localStorage can throw (private browsing, blocked site data) —
+    // fall through to the build-time default below.
+  }
+  return import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+}
+
+export function setApiBaseUrl(url: string): void {
+  try {
+    localStorage.setItem(API_BASE_URL_STORAGE_KEY, url);
+  } catch {
+    // Best effort, same reasoning as getApiBaseUrl above.
+  }
+}
 
 // Held in memory only, deliberately — see security.py's module docstring
 // on the backend. It never touches localStorage/sessionStorage: anything
@@ -44,7 +69,7 @@ async function request<T>(
     headers["X-CSRF-Token"] = csrfToken;
   }
 
-  const response = await fetch(`${BASE_URL}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     method,
     headers,
     // Required on every call, not just mutating ones: this is what makes

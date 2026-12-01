@@ -1,7 +1,10 @@
 # 0018. Revise API deploy target: Render.com instead of Cloud Run
 
-- Status: Accepted (supersedes the deploy-target portion of 0017 only —
-  0017's operator-auth decision is unaffected and still stands)
+- Status: Superseded by 0019 — Render's free tier turned out to require
+  a card too, discovered only when actually trying to deploy. (This ADR
+  itself had already correctly superseded only the deploy-target portion
+  of 0017; 0017's operator-auth decision is unaffected by any of this and
+  still stands.)
 - Date: 2026-12-01
 - Module: M9
 

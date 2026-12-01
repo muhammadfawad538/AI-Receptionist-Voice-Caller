@@ -1,6 +1,41 @@
 import { useState } from "react";
-import { ApiError, login } from "../api/client";
+import { ApiError, getApiBaseUrl, login, setApiBaseUrl } from "../api/client";
 import type { LoginResponse } from "../types";
+
+function ApiUrlSetting() {
+  const [value, setValue] = useState(getApiBaseUrl());
+  const [saved, setSaved] = useState(false);
+
+  return (
+    <details style={{ marginBottom: "1rem" }}>
+      <summary style={{ cursor: "pointer", color: "#5b6472" }}>API URL</summary>
+      <p className="subtitle" style={{ marginTop: "0.5rem" }}>
+        Only change this if the API isn't running at the default local address — e.g. a
+        Cloudflare Tunnel URL (see docs/adr/0019), which changes every time the tunnel restarts.
+      </p>
+      <div style={{ display: "flex", gap: "0.5rem" }}>
+        <input
+          value={value}
+          onChange={(e) => {
+            setValue(e.target.value);
+            setSaved(false);
+          }}
+          placeholder="http://localhost:8000"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            setApiBaseUrl(value);
+            setSaved(true);
+          }}
+        >
+          Save
+        </button>
+      </div>
+      {saved && <p className="subtitle">Saved — next request uses this URL.</p>}
+    </details>
+  );
+}
 
 export function LoginPage({ onLoggedIn }: { onLoggedIn: (session: LoginResponse) => void }) {
   const [email, setEmail] = useState("");
@@ -30,6 +65,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (session: LoginResponse)
     <div>
       <h1>Dispatch Agent</h1>
       <p className="subtitle">Operator sign-in</p>
+      <ApiUrlSetting />
       {error && <div className="error-banner">{error}</div>}
       <form className="login-form" onSubmit={handleSubmit}>
         <input
