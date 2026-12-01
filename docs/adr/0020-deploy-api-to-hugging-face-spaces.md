@@ -1,6 +1,8 @@
 # 0020. Deploy the API to Hugging Face Spaces (Docker SDK) instead of self-hosting
 
-- Status: Accepted (supersedes 0019 entirely)
+- Status: Superseded by 0021 before implementation — Hugging Face's own
+  Space-creation UI showed the Docker SDK locked behind a paid plan,
+  discovered before any code was pushed to it.
 - Date: 2026-12-01
 - Module: M9
 
