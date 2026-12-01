@@ -18,20 +18,30 @@ import type {
 // deliberately never touches storage).
 const API_BASE_URL_STORAGE_KEY = "dispatch.apiBaseUrl";
 
+// cloudflared prints its quick-tunnel URL padded with spaces inside an
+// ASCII box (`|  https://....trycloudflare.com  |`) — selecting the line
+// to copy it very easily grabs that padding too, and a URL with trailing
+// whitespace fails DNS resolution with no useful error in the browser.
+// Trimmed on both read and write so a bad value already in storage from
+// before this fix self-heals the next time this runs, not just new saves.
+function normalizeApiBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
 export function getApiBaseUrl(): string {
   try {
     const stored = localStorage.getItem(API_BASE_URL_STORAGE_KEY);
-    if (stored) return stored;
+    if (stored) return normalizeApiBaseUrl(stored);
   } catch {
     // localStorage can throw (private browsing, blocked site data) —
     // fall through to the build-time default below.
   }
-  return import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+  return normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000");
 }
 
 export function setApiBaseUrl(url: string): void {
   try {
-    localStorage.setItem(API_BASE_URL_STORAGE_KEY, url);
+    localStorage.setItem(API_BASE_URL_STORAGE_KEY, normalizeApiBaseUrl(url));
   } catch {
     // Best effort, same reasoning as getApiBaseUrl above.
   }
