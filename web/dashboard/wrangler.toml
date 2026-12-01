@@ -1,0 +1,14 @@
+# Cloudflare's unified Workers platform serves a static SPA (what used to
+# be the separate "Pages" product) via a Worker configured with a static
+# assets directory — this is that configuration, pointed at Vite's build
+# output. See docs/adr/0019/0021: the dashboard deploys here regardless of
+# which host the API ends up behind.
+name = "ai-receptionist-dashboard"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./dist"
+# Client-side routing fallback: any path Cloudflare can't match to a real
+# built file (there isn't one — this SPA has no routes of its own, see
+# App.tsx) falls back to index.html instead of a raw 404.
+not_found_handling = "single-page-application"
