@@ -87,6 +87,13 @@ class User(Base, TimestampMixin, TenantScoped):
     """An operator who logs into the dashboard and approves high-impact
     actions (M4's HITL gate). Not the same as Customer — this is the trade
     business's own staff, not the people who call in.
+
+    `email` is unique GLOBALLY, not just per-tenant (M9): login resolves
+    identity from email+password alone, before any tenant context exists to
+    scope an RLS-protected query by. That lookup runs in an unscoped session
+    (docs/adr/0017) deliberately, which only works if two tenants can't
+    collide on the same email. Per-tenant uniqueness alone would make login
+    ambiguous the moment a second tenant onboarded a user with that email.
     """
 
     __tablename__ = "users"
@@ -96,11 +103,12 @@ class User(Base, TimestampMixin, TenantScoped):
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     email: Mapped[str]
+    password_hash: Mapped[str]
     full_name: Mapped[str | None]
     role: Mapped[str] = mapped_column(default="operator")  # operator|admin
 
     __table_args__ = (
-        UniqueConstraint("tenant_id", "email", name="uq_user_tenant_email"),
+        UniqueConstraint("email", name="uq_users_email"),
         Index("ix_users_tenant_id", "tenant_id"),
     )
 

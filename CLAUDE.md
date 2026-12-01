@@ -78,6 +78,6 @@ data/fixtures/    # versioned seed data (price book, technicians); data/raw is g
 | M6 | Memory & context (thread, long-term, summarization) | ✅ Done |
 | M7 | Guardrails & security (injection, PII, least privilege) | ✅ Done |
 | M8 | Evals & observability (Langfuse, eval suites, CI gate) | ✅ Done |
-| M9 | Ship (dashboard, deploy, README, diagram, demo video) | ⬜ |
+| M9 | Ship (dashboard, deploy, README, diagram, demo video) | 🔵 |
 
 Statuses: ⬜ not started · 🟡 Concept · 🟠 Questions · 🔵 Building · 🟣 Review · ✅ Done

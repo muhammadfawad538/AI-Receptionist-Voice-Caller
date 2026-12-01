@@ -18,6 +18,23 @@
   <h1>Dispatch Agent — Call Screen</h1>
   <p>A minimal, deliberately plain page (see docs/adr/0013 — the full Vite/React shell comes in M9, alongside the operator dashboard). Proves the real mechanics: Web Speech API STT/TTS in the browser, a WebSocket to the real call graph, and client-first barge-in.</p>
 
+  <!--
+    A real caller never sees Tenant/Property IDs — they'd be resolved from
+    caller ID automatically (see docs/adr/0013's own note on this). This
+    picker exists purely so a demo/meeting doesn't involve typing a raw
+    UUID on screen: it fills the real fields below from whatever
+    scripts/seed_demo_data.py last seeded. Re-run that script against a
+    different tenant and update DEMO_TENANT_ID/DEMO_PROPERTY_ID below.
+  -->
+  <label>Demo scenario
+    <select id="demoScenario">
+      <option value="">— choose a scenario —</option>
+      <option value="routine">Routine issue (books automatically)</option>
+      <option value="emergency">Emergency (holds for operator approval)</option>
+    </select>
+  </label>
+  <p id="scenarioHint" style="font-weight: bold;"></p>
+
   <label>Tenant ID <input id="tenantId" placeholder="uuid" /></label>
   <label>Property ID <input id="propertyId" placeholder="uuid" /></label>
   <label><input type="checkbox" id="isEmergency" /> This is an emergency</label>
@@ -32,6 +49,29 @@
   <script>
     const WS_HOST = window.location.host;
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    // Whatever scripts/seed_demo_data.py --tenant-id <...> last seeded.
+    // Demo-only convenience (see the comment above the <select>) — never
+    // read by the actual call logic below, which only ever uses whatever
+    // is in the Tenant ID / Property ID fields at the moment "Start call"
+    // is clicked, same as before this picker existed.
+    const DEMO_TENANT_ID = "a4bafb09-673c-4977-96ef-752a8b4e2134";
+    const DEMO_PROPERTY_ID = "fc54f3a5-32cd-41c2-bfe3-c2f114a1aa4d";
+    const DEMO_LINE =
+      "My furnace won't heat the house properly and I'm worried about the burner.";
+
+    document.getElementById("demoScenario").addEventListener("change", (event) => {
+      const scenario = event.target.value;
+      const hintEl = document.getElementById("scenarioHint");
+      if (!scenario) {
+        hintEl.textContent = "";
+        return;
+      }
+      document.getElementById("tenantId").value = DEMO_TENANT_ID;
+      document.getElementById("propertyId").value = DEMO_PROPERTY_ID;
+      document.getElementById("isEmergency").checked = scenario === "emergency";
+      hintEl.textContent = `Say: "${DEMO_LINE}"`;
+    });
 
     let ws = null;
     let recognition = null;

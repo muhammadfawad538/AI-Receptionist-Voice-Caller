@@ -31,7 +31,7 @@ def test_build_langfuse_client_returns_none_when_unconfigured() -> None:
 
 def test_build_langfuse_client_returns_a_client_when_configured() -> None:
     client = build_langfuse_client(
-        _settings(langfuse_public_key="pk-fake", langfuse_secret_key="sk-fake")  # noqa: S106
+        _settings(langfuse_public_key="pk-fake", langfuse_secret_key="sk-fake")
     )
 
     assert isinstance(client, Langfuse)
@@ -46,7 +46,7 @@ async def test_traced_span_is_a_no_op_when_client_is_none() -> None:
 
 @pytest.mark.asyncio
 async def test_traced_span_yields_a_real_span_when_client_is_configured() -> None:
-    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")
     try:
         async with traced_span(
             client, "test-span", as_type="generation", model="fake-model"
@@ -65,7 +65,7 @@ async def test_traced_span_still_raises_the_exact_exception_a_caller_raised() ->
     error paths both depend on the ORIGINAL exception type and message
     surviving unchanged.
     """
-    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")
     try:
         with pytest.raises(ValueError, match="raw secret value: do-not-leak-this"):
             async with traced_span(client, "test-span"):
@@ -82,7 +82,7 @@ async def test_traced_span_update_call_carries_only_the_exception_type_name() ->
     content (ProviderUnavailableError's provider response body, a
     pydantic ValidationError's raw input_value).
     """
-    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    client = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")
     seen: dict[str, object] = {}
     try:
         with pytest.raises(RuntimeError):

@@ -38,7 +38,7 @@ async def test_allows_a_request_under_the_limit() -> None:
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
             rate_limit_requests_per_window=20,
         ),
         client=httpx.AsyncClient(transport=transport),
@@ -55,7 +55,7 @@ async def test_rejects_a_request_once_the_count_exceeds_the_limit() -> None:
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
             rate_limit_requests_per_window=20,
         ),
         client=httpx.AsyncClient(transport=transport),
@@ -70,7 +70,7 @@ async def test_fails_open_when_upstash_itself_errors() -> None:
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
         ),
         client=httpx.AsyncClient(transport=transport),
     )
@@ -88,7 +88,7 @@ async def test_fails_open_on_an_unexpected_response_shape() -> None:
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
         ),
         client=httpx.AsyncClient(transport=transport),
     )
@@ -112,7 +112,7 @@ async def test_fails_open_on_upstashs_own_documented_per_command_error_shape() -
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
         ),
         client=httpx.AsyncClient(transport=transport),
     )
@@ -137,7 +137,7 @@ async def test_different_tenants_get_different_keys() -> None:
     limiter = RateLimiter(
         _settings(
             upstash_redis_rest_url="https://fake.upstash.io",
-            upstash_redis_rest_token="fake-token",  # noqa: S106
+            upstash_redis_rest_token="fake-token",
         ),
         client=httpx.AsyncClient(transport=transport),
     )

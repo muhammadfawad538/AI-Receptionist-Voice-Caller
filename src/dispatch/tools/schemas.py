@@ -15,6 +15,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -110,3 +111,43 @@ class ApprovalNotFoundError(ToolError):
     def __init__(self, approval_id: uuid.UUID) -> None:
         self.approval_id = approval_id
         super().__init__(f"no approval found with id {approval_id}")
+
+
+class PendingApproval(BaseModel):
+    """One row of the operator dashboard's approval queue (M9) — the
+    `Job` context (`diagnosis_summary`/`quoted_amount`) joined in so an
+    operator isn't deciding "approve this $2,000 charge" blind.
+    """
+
+    approval_id: uuid.UUID
+    job_id: uuid.UUID
+    kind: str
+    payload: dict[str, object]
+    created_at: datetime
+    diagnosis_summary: str | None
+    quoted_amount: Decimal | None
+
+
+class DecideApprovalRequest(BaseModel):
+    """`decided_by_user_id` is deliberately required here, not optional or
+    inferred — see `tools/approval.py`'s `decide_approval`. It must come
+    from a verified operator session (M9, docs/adr/0017), never from a
+    request body the caller controls.
+    """
+
+    tenant_id: uuid.UUID
+    approval_id: uuid.UUID
+    decision: Literal["approved", "rejected"]
+    decided_by_user_id: uuid.UUID
+
+
+class ApprovalAlreadyDecidedError(ToolError):
+    """The double-decision race (M9 Step B, Q1): a second decision on an
+    approval that's no longer pending. Distinct from `ApprovalNotFoundError`
+    — this approval exists, it's just not decidable anymore.
+    """
+
+    def __init__(self, approval_id: uuid.UUID, status: str) -> None:
+        self.approval_id = approval_id
+        self.status = status
+        super().__init__(f"approval {approval_id} was already decided (status={status})")

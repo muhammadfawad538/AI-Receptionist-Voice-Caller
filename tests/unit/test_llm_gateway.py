@@ -315,7 +315,7 @@ async def test_a_configured_tracer_does_not_change_the_actual_result() -> None:
     not change what generate_structured actually returns.
     """
     primary = FakeProvider("primary", [{"value": "ok"}])
-    tracer = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")  # noqa: S106
+    tracer = Langfuse(public_key="pk-fake", secret_key="sk-fake", host="https://cloud.langfuse.com")
     try:
         gateway = Gateway([primary], _router(), retrying_factory=_no_delay(), tracer=tracer)
 

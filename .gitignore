@@ -22,9 +22,8 @@ htmlcov/
 data/raw/
 data/processed/
 
-# Frontend
-node_modules/
-web/dist/
+# Frontend (node_modules/ and dist/ above already match at any depth,
+# including web/dashboard/)
 
 # Editors / OS
 .vscode/

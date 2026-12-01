@@ -13,10 +13,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from dispatch.api.approvals import router as approvals_router
+from dispatch.api.auth.router import router as auth_router
+from dispatch.api.calls import router as calls_router
 from dispatch.api.errors import register_error_handlers
 from dispatch.api.health import router as health_router
 from dispatch.api.ws.call import router as call_ws_router
@@ -27,9 +31,16 @@ from dispatch.llm.factory import GatewayConfigurationError, build_gateway
 from dispatch.observability.logging import configure_logging, log_context
 from dispatch.rag.embeddings import GeminiEmbeddingProvider
 
-# M9 replaces this directory with the full Vite/React shell (see
-# docs/adr/0013) — for now, just the one static call-screen page.
-_WEB_DIR = Path(__file__).resolve().parent.parent.parent.parent / "web"
+# The one deliberately-plain static page (docs/adr/0013) — proves the real
+# voice mechanics without a build step. The operator dashboard (M9,
+# docs/adr/0017) is a SEPARATE Vite/React project at web/dashboard/ that
+# this API never serves: it's deployed to Cloudflare Pages on its own, and
+# talks back to this API cross-origin (see the CORS middleware below), the
+# same way it will in production. A generic StaticFiles mount on the whole
+# `web/` directory would also expose that project's raw source and
+# node_modules over HTTP, which is why this is one explicit file route
+# instead of a directory mount.
+_CALL_SCREEN_PATH = Path(__file__).resolve().parent.parent.parent.parent / "web" / "call.html"
 
 
 class RequestContextMiddleware:
@@ -117,16 +128,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     app = FastAPI(title="Dispatch Agent", lifespan=lifespan)
     app.add_middleware(RequestContextMiddleware)
+    settings = get_settings()
+    # allow_credentials=True (required: the dashboard's session is a
+    # cookie) makes a wildcard origin invalid per the CORS spec, so this
+    # must be an exact allow-list — see Settings.cors_allowed_origins.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Content-Type", "X-CSRF-Token"],
+    )
     register_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(approvals_router)
+    app.include_router(calls_router)
     app.include_router(call_ws_router)
-    if _WEB_DIR.is_dir():
-        # Mounted at a specific prefix, not "/" — a mount at the root path
-        # would shadow any route added to the app AFTER this point (e.g. a
-        # route a test adds dynamically post-create_app()), since Starlette
-        # resolves routes/mounts in registration order and a "/" mount
-        # matches every path.
-        app.mount("/web", StaticFiles(directory=_WEB_DIR, html=True), name="web")
+    if _CALL_SCREEN_PATH.is_file():
+
+        @app.get("/web/call.html", include_in_schema=False)
+        async def call_screen() -> FileResponse:
+            return FileResponse(_CALL_SCREEN_PATH)
+
     return app
 
 

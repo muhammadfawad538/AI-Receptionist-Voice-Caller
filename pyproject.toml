@@ -7,6 +7,8 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
+    "bcrypt>=5.0.0",
+    "email-validator>=2.4.0",
     "fastapi>=0.165.0",
     "httpx>=0.29.0",
     "langfuse>=5.2.0",
@@ -14,6 +16,7 @@ dependencies = [
     "pgvector>=0.5.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
+    "pyjwt>=2.15.1",
     "sqlalchemy[asyncio]>=2.1.9",
     "tenacity>=9.2.1",
     "tiktoken>=0.14.0",
@@ -53,11 +56,12 @@ select = [
 ]
 ignore = [
   "PLR0913",  # many-arguments: config/DTO constructors legitimately have many
+  "PLR0917",  # too-many-positional: same FastAPI Depends(...)-per-param pattern as PLR0913
   "B008",     # Depends(...)/Query(...) in a default arg is FastAPI's actual DI pattern
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004"]  # asserts and magic numbers are fine in tests
+"tests/**" = ["S101", "PLR2004", "S105", "S106"]  # asserts, magic numbers, and fake fixture secrets are fine in tests
 
 # ---------- Mypy: strict typing ----------
 [tool.mypy]

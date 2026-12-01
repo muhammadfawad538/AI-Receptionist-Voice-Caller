@@ -110,6 +110,27 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr | None = Field(default=None)
     langfuse_host: str = "https://cloud.langfuse.com"
 
+    # --- Operator auth (M9, docs/adr/0017) ---
+    # Optional, same fail-visibly pattern as the other providers: the auth
+    # router raises a clear AuthNotConfiguredError at request time rather
+    # than the process refusing to start, so the rest of the API stays up
+    # if this hasn't been provisioned yet.
+    jwt_secret_key: SecretStr | None = Field(default=None)
+    jwt_cookie_name: str = "dispatch_session"
+    jwt_access_token_minutes: int = 60
+    # Comma-separated, not a JSON list: a human editing .env shouldn't have
+    # to get JSON-array syntax right for a one-line config value. The
+    # dashboard (a separate origin from this API — Vite dev server locally,
+    # Cloudflare Pages in production per docs/adr/0017) needs its exact
+    # origin allow-listed; `allow_credentials=True` (required for the
+    # session cookie) makes a wildcard origin invalid per the CORS spec
+    # anyway, so there's no permissive default to fall back to.
+    cors_allowed_origins: str = "http://localhost:5173"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
+
 
 @lru_cache
 def get_settings() -> Settings:
