@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from dispatch.agents.graph import build_call_graph
 from dispatch.agents.persistence import persist_call_state
 from dispatch.agents.phrasing import phrase_turn_response
-from dispatch.agents.state import CallState
+from dispatch.agents.state import TERMINAL_STAGES, CallState
 from dispatch.api.voice.sentence_chunker import chunk_into_sentences
 from dispatch.api.ws.schemas import (
     BargeInMessage,
@@ -68,12 +68,40 @@ async def _load_or_init_state(
     """A call's FIRST turn creates its `Call` row; every later turn
     resumes from `calls.state_snapshot` — the same resume mechanism
     proved in M4's end-to-end tests, now actually driven live.
+
+    A receptionist keeps taking questions after answering one instead of
+    hanging up (docs/adr/0022) — a snapshot loaded at a TERMINAL stage
+    means the PREVIOUS inquiry resolved, not that the call is over, since
+    this function only runs when the caller just said something new.
+    Rebuilding a fresh `CallState` (rather than mutating the loaded one)
+    is what actually fixes the bug a live demo surfaced: leaving the old
+    inquiry's `collected_summary`/`diagnosis_summary`/`booking_id` etc.
+    in place fed stale context into the next inquiry's intent
+    classification and let `_route_from_start` route the whole turn
+    straight to END before any node ran, so every later inquiry in the
+    call just re-phrased the FIRST inquiry's answer, no matter what was
+    actually said. Resetting `stage` back to GREETING resumes through
+    `greet` exactly like a brand new call — no graph-routing change
+    needed, and `test_resuming_an_already_booked_call_does_not_create_a_second_booking`'s
+    idempotency guarantee is untouched since that test calls
+    `graph.ainvoke` directly, never through this function.
     """
     existing_snapshot = (
         await session.execute(select(Call.state_snapshot).where(Call.id == call_id))
     ).scalar_one_or_none()
     if existing_snapshot is not None:
         state = CallState.model_validate(existing_snapshot)
+        if state.stage in TERMINAL_STAGES:
+            state = CallState(
+                call_id=state.call_id,
+                tenant_id=state.tenant_id,
+                customer_id=state.customer_id,
+                property_id=property_id,
+                is_emergency=is_emergency,
+                next_turn_index=state.next_turn_index,
+                summary_so_far=state.summary_so_far,
+                summarized_up_to_turn_index=state.summarized_up_to_turn_index,
+            )
         state.customer_question = customer_question
         return state
 

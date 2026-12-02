@@ -45,8 +45,8 @@ pytestmark = pytest.mark.integration
 
 _FIXTURES_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "fixtures" / "documents"
 _DIAGNOSTIC_QUESTION = (
-    "I'm an existing client and the app you built for us has started throwing errors "
-    "for our users since this morning — can someone help fix it?"
+    "I'm an existing client — the customer portal your team built for us has started "
+    "throwing errors for all our users since this morning, can someone take a look and fix it?"
 )
 
 

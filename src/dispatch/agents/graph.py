@@ -23,7 +23,7 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch.agents.nodes import CallNodes
-from dispatch.agents.state import CallStage, CallState
+from dispatch.agents.state import TERMINAL_STAGES, CallStage, CallState
 from dispatch.llm.gateway import Gateway
 from dispatch.observability.tracing import traced_span
 from dispatch.rag.embeddings import EmbeddingProvider
@@ -62,17 +62,21 @@ _STAGE_TO_NODE: dict[CallStage, str] = {
     CallStage.BOOKING: "book",
 }
 
-# Resuming an already-finished call has nothing left to do. ANSWERED
-# (docs/adr/0022) is a third successful-but-nothing-more-to-do outcome
-# alongside CONFIRMED/FAILED — a general question that's already been
-# answered, never going to book anything.
-_TERMINAL_STAGES = (CallStage.CONFIRMED, CallStage.FAILED, CallStage.ANSWERED)
-
 
 def _route_from_start(state: CallState) -> str:
     """Sends a fresh invocation to the node matching the call's CURRENT
-    stage — the resume mechanism."""
-    if state.stage in _TERMINAL_STAGES:
+    stage — the resume mechanism. Resuming an already-finished INQUIRY
+    (`TERMINAL_STAGES`, docs/adr/0022) has nothing left to do for THIS
+    state object specifically — re-invoking the exact same already-
+    CONFIRMED/FAILED/ANSWERED state (a retry, a duplicate delivery) must
+    stay a no-op, which is what every idempotent-resume test in
+    test_agent_e2e.py relies on. A genuinely NEW caller utterance after
+    an earlier inquiry resolved never reaches this router in that
+    stale state at all — `api/ws/call.py`'s `_load_or_init_state`
+    resets a terminal snapshot back to GREETING first, specifically so
+    that case comes in here looking like any other fresh call.
+    """
+    if state.stage in TERMINAL_STAGES:
         return END
     return _STAGE_TO_NODE[state.stage]
 

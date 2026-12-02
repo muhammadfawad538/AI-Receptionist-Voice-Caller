@@ -76,6 +76,15 @@ class CallStage(StrEnum):
     FAILED = "failed"
 
 
+# A call that reached one of these has nothing left to do for the inquiry
+# it was just handling — but (docs/adr/0022) the call itself may still be
+# open, with the caller asking something else next. Public (not graph.py-
+# private) because `api/ws/call.py` needs the same definition to recognize
+# "this loaded snapshot's inquiry is done, so the NEW message in hand
+# starts a fresh one" before `graph.ainvoke` ever runs.
+TERMINAL_STAGES = (CallStage.CONFIRMED, CallStage.FAILED, CallStage.ANSWERED)
+
+
 class StepCounts(BaseModel):
     node_visits: int = 0
     llm_calls: int = 0
