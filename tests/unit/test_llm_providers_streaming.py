@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from dispatch.llm.providers.groq import GroqProvider
+from dispatch.llm.providers.openai import OpenAIProvider
 from dispatch.llm.types import Message, ProviderUnavailableError, Role
 
 MESSAGES = [Message(role=Role.USER, content="phrase a response")]
@@ -73,3 +74,21 @@ async def test_generate_stream_translates_a_timeout_to_provider_unavailable() ->
     with pytest.raises(ProviderUnavailableError):
         async for _ in provider.generate_stream(messages=MESSAGES, model="fake-model"):
             pass
+
+
+@pytest.mark.asyncio
+async def test_openai_generate_stream_yields_each_delta_in_order() -> None:
+    """OpenAIProvider (docs/adr/0023) shares `generate_stream` with
+    GroqProvider via `OpenAICompatibleProvider` — one proof this sharing
+    didn't break OpenAI's own streaming, not a re-test of Groq's.
+    """
+    body = _sse_body(
+        '{"choices":[{"delta":{"content":"Hello"}}]}',
+        '{"choices":[{"delta":{"content":" there"}}]}',
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body))
+    provider = OpenAIProvider(api_key="fake", client=httpx.AsyncClient(transport=transport))
+
+    chunks = [c async for c in provider.generate_stream(messages=MESSAGES, model="fake-model")]
+
+    assert chunks == ["Hello", " there"]

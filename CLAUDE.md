@@ -16,7 +16,7 @@ Production-grade portfolio project. A voice AI agent answers calls for an IT and
 |---|---|---|
 | Voice | Browser Web Speech API (STT + TTS) | Deepgram / Cartesia / LiveKit |
 | Transport | WebSocket (FastAPI) | WebRTC |
-| LLM | Groq free tier → Gemini free fallback, behind our gateway | Claude Haiku/Sonnet 5.5 |
+| LLM | Groq free tier → Gemini free fallback, behind our gateway (optional: paid OpenAI, opt-in via env var, tried first when set — docs/adr/0023) | Claude Haiku/Sonnet 5.5 |
 | Embeddings / rerank | Gemini or Jina free embeddings; Cohere trial rerank (optional) | Voyage / Cohere |
 | DB | Neon/Supabase Postgres + pgvector + `tsvector` FTS, RLS for tenants | — |
 | Cache / rate limit | Upstash Redis | — |

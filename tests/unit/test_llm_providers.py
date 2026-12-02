@@ -14,6 +14,7 @@ import pytest
 
 from dispatch.llm.providers.gemini import GeminiProvider
 from dispatch.llm.providers.groq import GroqProvider
+from dispatch.llm.providers.openai import OpenAIProvider
 from dispatch.llm.schemas import CallIntentClassification
 from dispatch.llm.types import (
     Message,
@@ -122,6 +123,43 @@ async def test_groq_timeout_raises_provider_unavailable() -> None:
         await provider.generate_structured(
             messages=MESSAGES, response_model=CallIntentClassification, model="llama-test"
         )
+
+
+@pytest.mark.asyncio
+async def test_openai_success_returns_validated_result() -> None:
+    """OpenAIProvider (docs/adr/0023) shares its entire implementation
+    with GroqProvider via `_openai_compatible.OpenAICompatibleProvider` —
+    this test (and the ones below) exist to prove that sharing didn't
+    silently break OpenAI's own request/response shape, same wire format
+    as Groq's, not to re-litigate behavior Groq's own tests already cover.
+    """
+    transport = httpx.MockTransport(lambda request: _groq_success_response(VALID_CLASSIFICATION))
+    provider = OpenAIProvider(api_key="fake", client=httpx.AsyncClient(transport=transport))
+
+    result = await provider.generate_structured(
+        messages=MESSAGES, response_model=CallIntentClassification, model="gpt-test"
+    )
+
+    assert result.data.intent == "emergency"
+    assert result.provider == "openai"
+    assert result.usage is not None
+    assert result.usage.total_tokens == 60
+
+
+@pytest.mark.asyncio
+async def test_openai_429_raises_provider_unavailable() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(429, text="rate limit exceeded"))
+    provider = OpenAIProvider(api_key="fake", client=httpx.AsyncClient(transport=transport))
+
+    with pytest.raises(ProviderUnavailableError):
+        await provider.generate_structured(
+            messages=MESSAGES, response_model=CallIntentClassification, model="gpt-test"
+        )
+
+
+def test_openai_builds_its_own_client_with_explicit_timeout_not_httpx_default() -> None:
+    provider = OpenAIProvider(api_key="fake", request_timeout_seconds=42.0)
+    assert provider._client.timeout.read == 42.0
 
 
 @pytest.mark.asyncio

@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     # missing key fails startup instead of failing on the first real call.
     groq_api_key: SecretStr | None = Field(default=None)
     gemini_api_key: SecretStr | None = Field(default=None)
+    # Opt-in, paid, OFF by default — the one deliberate exception to this
+    # project's $0-budget constraint (docs/adr/0023), used only to record
+    # a clean demo on a day the free tiers are rate-limited/slow. Same
+    # enable-by-presence pattern as the two free providers: unset means
+    # "not used," never a separate feature flag to remember to flip back.
+    openai_api_key: SecretStr | None = Field(default=None)
     # One HTTP call hanging must not hang its caller forever — same
     # reasoning as db_command_timeout_seconds (docs/adr/0007).
     llm_request_timeout_seconds: float = 20.0
@@ -61,6 +67,7 @@ class Settings(BaseSettings):
     # for current names, or query each provider's /models listing endpoint.
     groq_fast_model: str | None = None
     gemini_fast_model: str | None = None
+    openai_fast_model: str | None = None
 
     # --- Database (M1) ---
     # Table-OWNER connection. Used only by Alembic (DDL, RLS policy

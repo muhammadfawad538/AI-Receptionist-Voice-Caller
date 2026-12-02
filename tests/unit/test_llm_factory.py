@@ -25,6 +25,8 @@ def _isolated_from_real_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "GEMINI_API_KEY",
         "GROQ_FAST_MODEL",
         "GEMINI_FAST_MODEL",
+        "OPENAI_API_KEY",
+        "OPENAI_FAST_MODEL",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -75,3 +77,33 @@ def test_both_providers_configured_builds_a_working_gateway() -> None:
         )
     )
     assert isinstance(gateway, Gateway)
+
+
+def test_openai_key_without_model_raises_clear_error() -> None:
+    with pytest.raises(GatewayConfigurationError, match="OPENAI_FAST_MODEL"):
+        build_gateway(_settings(openai_api_key="fake-key"))
+
+
+def test_openai_only_builds_a_working_gateway() -> None:
+    gateway = build_gateway(_settings(openai_api_key="fake-key", openai_fast_model="fake-model"))
+    assert isinstance(gateway, Gateway)
+
+
+def test_openai_is_tried_before_groq_and_gemini_when_all_three_are_configured() -> None:
+    """docs/adr/0023: OpenAI exists to GUARANTEE lower/more consistent
+    latency than the free tiers on a day they're rate-limited, which only
+    holds if it's the primary path — a fallback that's only reached once
+    the free providers already failed wouldn't help the demo-recording
+    use case this was built for at all.
+    """
+    gateway = build_gateway(
+        _settings(
+            openai_api_key="fake-key",
+            openai_fast_model="fake-openai-model",
+            groq_api_key="fake-key",
+            groq_fast_model="fake-groq-model",
+            gemini_api_key="fake-key",
+            gemini_fast_model="fake-gemini-model",
+        )
+    )
+    assert [p.name for p in gateway._providers] == ["openai", "groq", "gemini"]

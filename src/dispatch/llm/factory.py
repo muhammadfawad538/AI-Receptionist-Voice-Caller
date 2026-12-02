@@ -12,6 +12,7 @@ from dispatch.llm.gateway import Gateway
 from dispatch.llm.protocol import LLMProvider
 from dispatch.llm.providers.gemini import GeminiProvider
 from dispatch.llm.providers.groq import GroqProvider
+from dispatch.llm.providers.openai import OpenAIProvider
 from dispatch.llm.router import ModelTier, Router, TaskType
 from dispatch.observability.tracing import build_langfuse_client
 
@@ -49,6 +50,24 @@ class GatewayConfigurationError(Exception):
 def build_gateway(settings: Settings) -> Gateway:
     providers: list[LLMProvider] = []
     provider_models: dict[str, dict[ModelTier, str]] = {}
+
+    # Checked FIRST, so when configured it's tried before Groq/Gemini on
+    # every call (docs/adr/0023) — the whole point of this opt-in, paid
+    # provider is lower/more consistent latency than the free tiers under
+    # load, which only matters if it's the primary path, not a fallback
+    # that's never reached while the free providers are still healthy.
+    if settings.openai_api_key is not None:
+        if settings.openai_fast_model is None:
+            raise GatewayConfigurationError(
+                "OPENAI_API_KEY is set but OPENAI_FAST_MODEL is not — see .env.example."
+            )
+        providers.append(
+            OpenAIProvider(
+                api_key=settings.openai_api_key.get_secret_value(),
+                request_timeout_seconds=settings.llm_request_timeout_seconds,
+            )
+        )
+        provider_models["openai"] = {ModelTier.FAST: settings.openai_fast_model}
 
     if settings.groq_api_key is not None:
         if settings.groq_fast_model is None:
