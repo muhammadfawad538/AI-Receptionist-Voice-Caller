@@ -1,20 +1,22 @@
 """One-off operational script: seed a minimal, REAL demo dataset into an
 EXISTING tenant so a human can run the whole pipeline — call screen
-(web/call.html) -> diagnose (RAG) -> quote -> check availability ->
-emergency approval -> dashboard -> booking -> through the real UI, not a
-test fixture. Nothing else persists this data: every integration test
+(web/call.html) -> intake -> diagnose (RAG) / quote -> check availability
+-> emergency approval -> dashboard -> booking -> through the real UI, not
+a test fixture. Nothing else persists this data: every integration test
 creates and tears down its own throwaway rows instead (see
-tests/integration/test_agent_e2e.py for the automated equivalent of what
-this lets you click through by hand).
+tests/integration/test_agent_intake.py and test_agent_e2e.py for the
+automated equivalent of what this lets you click through by hand).
+
+Seeds the IT/software-consulting receptionist persona (docs/adr/0022),
+not the original HVAC dispatch demo — no property/customer is created,
+since an IT client has no physical service address (`Job.property_id`
+is nullable specifically for this).
 
 Run (after creating an operator for this tenant with
 scripts/create_operator.py — use the SAME tenant, or this data won't show
 up in that operator's dashboard):
 
     uv run python scripts/seed_demo_data.py --tenant-id <uuid>
-
-Prints the property_id to paste into call.html and the line to say that
-should semantically match the one manual this ingests.
 """
 
 from __future__ import annotations
@@ -27,17 +29,25 @@ from decimal import Decimal
 from pathlib import Path
 
 from dispatch.config import get_settings
-from dispatch.db.models import AvailabilitySlot, Customer, PriceBookItem, Property, Technician
+from dispatch.db.models import AvailabilitySlot, PriceBookItem, Technician
 from dispatch.db.session import create_engine, create_session_factory
 from dispatch.db.tenant import tenant_session
 from dispatch.rag.embeddings import GeminiEmbeddingProvider
 from dispatch.rag.ingestion import ingest_document
 
 _DOCUMENT_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data/fixtures/documents/hvac_maintenance_checklist.txt"
+    Path(__file__).resolve().parent.parent / "data/fixtures/documents/it_company_faq.txt"
 )
-_SUGGESTED_QUESTION = "My furnace won't heat the house properly and I'm worried about the burner."
+_DISCOVERY_CALL_LINE = (
+    "I'd like to book a free discovery call to talk about building a new mobile app "
+    "for my small business — any time tomorrow works for me."
+)
+_SUPPORT_TICKET_LINE = (
+    "I'm an existing client and the app you built for us has started throwing errors "
+    "for our users since this morning."
+)
+_EMERGENCY_LINE = "Our live production site is completely down for all our users right now."
+_GENERAL_INQUIRY_LINE = "Hi, what kind of services does your company offer?"
 
 
 async def main() -> None:
@@ -57,38 +67,20 @@ async def main() -> None:
 
     try:
         async with tenant_session(factory, args.tenant_id) as session:
-            customer = Customer(
-                tenant_id=args.tenant_id, phone_number="+15555550123", full_name="Demo Customer"
-            )
-            session.add(customer)
-            await session.flush()  # assigns customer.id before Property's FK reads it
-
-            property_ = Property(
-                tenant_id=args.tenant_id,
-                customer_id=customer.id,
-                address_line1="123 Demo Lane",
-                city="Demoville",
-                state="CA",
-                postal_code="90001",
-            )
-            session.add(property_)
-            await session.flush()
-            property_id = property_.id
-
             session.add(
                 PriceBookItem(
                     tenant_id=args.tenant_id,
-                    sku="FURN-BURNER-INSPECT",
-                    description="Furnace burner and heat exchanger inspection and repair",
-                    unit_price=Decimal("450.00"),
+                    sku="SUPPORT-HOUR",
+                    description="One hour of existing-client technical support",
+                    unit_price=Decimal("150.00"),
                 )
             )
 
             technician = Technician(
                 tenant_id=args.tenant_id,
-                full_name="Demo Technician",
-                skills=["hvac"],
-                service_zones=["90001"],
+                full_name="Demo Specialist",
+                skills=["support"],
+                service_zones=["remote"],
             )
             session.add(technician)
             await session.flush()
@@ -106,20 +98,21 @@ async def main() -> None:
                 session,
                 embedder,
                 tenant_id=args.tenant_id,
-                title="HVAC Seasonal Maintenance Checklist",
-                doc_type="manual",
-                equipment_type="furnace",
+                title="Company Services FAQ",
+                doc_type="faq",
                 version="1",
                 effective_date=date.today(),
                 raw_text=_DOCUMENT_PATH.read_text(encoding="utf-8"),
             )
 
         print(f"Seeded demo data for tenant {args.tenant_id}.")
-        print(f"property_id={property_id}")
+        print("No property_id is needed for this persona — leave that field blank on call.html.")
         print()
-        print(f'Say, on the call screen: "{_SUGGESTED_QUESTION}"')
-        print('Check "This is an emergency" first - that deterministically routes to the')
-        print("approval gate (see docs/adr/0017), independent of anything the LLM decides.")
+        print("Things to say, by scenario:")
+        print(f'  General inquiry:  "{_GENERAL_INQUIRY_LINE}"')
+        print(f'  Discovery call:    "{_DISCOVERY_CALL_LINE}"')
+        print(f'  Support ticket:    "{_SUPPORT_TICKET_LINE}"')
+        print(f'  Emergency (check "This is an emergency" first): "{_EMERGENCY_LINE}"')
     finally:
         await engine.dispose()
 

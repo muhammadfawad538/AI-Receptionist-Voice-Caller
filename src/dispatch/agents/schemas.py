@@ -8,12 +8,32 @@ not a hardcoded mapping that doesn't exist in the data.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
 class SelectedPriceBookItem(BaseModel):
     sku: str
     reasoning: str
+
+
+class IntakeAssessment(BaseModel):
+    """Pairs with `prompts/classify_call_intent/v2.txt` (docs/adr/0022) —
+    reuses M2's original `classify_call_intent` prompt family/TaskType,
+    which M4 initially deferred in favor of the simpler `is_emergency`
+    boolean, now actually wired in as the INTAKE node's real decision.
+
+    `has_enough_info` is the LLM's own judgment; `intake_turns >=
+    MAX_INTAKE_TURNS` is the separate, deterministic hard cap the node
+    checks regardless of what this says (M9 Step B Q1/Q2) — the two are
+    never the same check.
+    """
+
+    intent: Literal["general_inquiry", "discovery_call", "support_ticket"]
+    has_enough_info: bool
+    summary: str
+    follow_up_question: str | None = None
 
 
 class NoMatchingPriceBookItemError(Exception):

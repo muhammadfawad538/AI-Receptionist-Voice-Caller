@@ -19,24 +19,28 @@
   <p>A minimal, deliberately plain page (see docs/adr/0013 — the full Vite/React shell comes in M9, alongside the operator dashboard). Proves the real mechanics: Web Speech API STT/TTS in the browser, a WebSocket to the real call graph, and client-first barge-in.</p>
 
   <!--
-    A real caller never sees Tenant/Property IDs — they'd be resolved from
-    caller ID automatically (see docs/adr/0013's own note on this). This
-    picker exists purely so a demo/meeting doesn't involve typing a raw
-    UUID on screen: it fills the real fields below from whatever
-    scripts/seed_demo_data.py last seeded. Re-run that script against a
-    different tenant and update DEMO_TENANT_ID/DEMO_PROPERTY_ID below.
+    A real caller never sees a Tenant ID — it'd be resolved from caller ID
+    automatically (see docs/adr/0013's own note on this). This picker
+    exists purely so a demo/meeting doesn't involve typing a raw UUID on
+    screen: it fills the Tenant ID field from whatever
+    scripts/seed_demo_data.py last seeded (docs/adr/0022's IT-consulting
+    persona). Re-run that script against a different tenant and update
+    DEMO_TENANT_ID below. No Property ID field at all — an IT client has
+    no physical service address (Job.property_id is nullable for exactly
+    this, docs/adr/0022).
   -->
   <label>Demo scenario
     <select id="demoScenario">
       <option value="">— choose a scenario —</option>
-      <option value="routine">Routine issue (books automatically)</option>
-      <option value="emergency">Emergency (holds for operator approval)</option>
+      <option value="general_inquiry">General inquiry (answered, nothing booked)</option>
+      <option value="discovery_call">Book a discovery call (free, books automatically)</option>
+      <option value="support_ticket">Existing-client support issue (billable, books automatically)</option>
+      <option value="emergency">Critical outage (holds for operator approval)</option>
     </select>
   </label>
   <p id="scenarioHint" style="font-weight: bold;"></p>
 
   <label>Tenant ID <input id="tenantId" placeholder="uuid" /></label>
-  <label>Property ID <input id="propertyId" placeholder="uuid" /></label>
   <label><input type="checkbox" id="isEmergency" /> This is an emergency</label>
 
   <p>
@@ -57,12 +61,19 @@
     // Whatever scripts/seed_demo_data.py --tenant-id <...> last seeded.
     // Demo-only convenience (see the comment above the <select>) — never
     // read by the actual call logic below, which only ever uses whatever
-    // is in the Tenant ID / Property ID fields at the moment "Start call"
-    // is clicked, same as before this picker existed.
+    // is in the Tenant ID field at the moment "Start call" is clicked,
+    // same as before this picker existed.
     const DEMO_TENANT_ID = "a4bafb09-673c-4977-96ef-752a8b4e2134";
-    const DEMO_PROPERTY_ID = "fc54f3a5-32cd-41c2-bfe3-c2f114a1aa4d";
-    const DEMO_LINE =
-      "My furnace won't heat the house properly and I'm worried about the burner.";
+    const DEMO_LINES = {
+      general_inquiry: "Hi, what kind of services does your company offer?",
+      discovery_call:
+        "I'd like to book a free discovery call to talk about building a new mobile app " +
+        "for my small business — any time tomorrow works for me.",
+      support_ticket:
+        "I'm an existing client and the app you built for us has started throwing errors " +
+        "for our users since this morning.",
+      emergency: "Our live production site is completely down for all our users right now.",
+    };
 
     document.getElementById("demoScenario").addEventListener("change", (event) => {
       const scenario = event.target.value;
@@ -72,9 +83,8 @@
         return;
       }
       document.getElementById("tenantId").value = DEMO_TENANT_ID;
-      document.getElementById("propertyId").value = DEMO_PROPERTY_ID;
       document.getElementById("isEmergency").checked = scenario === "emergency";
-      hintEl.textContent = `Say: "${DEMO_LINE}"`;
+      hintEl.textContent = `Say: "${DEMO_LINES[scenario]}"`;
     });
 
     let ws = null;
@@ -111,14 +121,18 @@
       }
 
       const tenantId = document.getElementById("tenantId").value.trim();
-      const propertyId = document.getElementById("propertyId").value.trim();
       const isEmergency = document.getElementById("isEmergency").checked;
-      if (!tenantId || !propertyId) {
-        setStatus("Tenant ID and Property ID are required.");
+      if (!tenantId) {
+        setStatus("Tenant ID is required.");
         return;
       }
 
-      const url = `${WS_SCHEME}//${WS_HOST}/ws/call/${callId()}?tenant_id=${tenantId}&property_id=${propertyId}&is_emergency=${isEmergency}`;
+      // No property_id param at all when there isn't one — an empty
+      // string would fail UUID validation server-side, where omitting
+      // the param entirely is treated as None (docs/adr/0022).
+      const url =
+        `${WS_SCHEME}//${WS_HOST}/ws/call/${callId()}?tenant_id=${tenantId}` +
+        `&is_emergency=${isEmergency}`;
       ws = new WebSocket(url);
 
       ws.onopen = () => {

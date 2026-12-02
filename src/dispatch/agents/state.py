@@ -29,6 +29,13 @@ MAX_NODE_VISITS = 25
 MAX_LLM_CALLS = 10
 MAX_SIDE_EFFECTING_CALLS = 3
 
+# Deterministic, not LLM-judged (docs/adr/0022, M9 Step B Q1/Q2): a caller
+# who stays vague no matter how the question is rephrased must still get
+# answered, not interrogated forever. 3 total intake-node invocations —
+# an opening assessment plus up to 2 follow-up questions — matches the
+# pasted persona's own "2 follow-up questions max" rule.
+MAX_INTAKE_TURNS = 3
+
 
 class StepCapExceededError(Exception):
     """Raised the instant any one of the three counters exceeds its cap —
@@ -50,7 +57,17 @@ class CallStage(StrEnum):
     """
 
     GREETING = "greeting"
+    # Multi-turn clarification before diagnosis (docs/adr/0022) — skipped
+    # entirely when `is_emergency` is set, so the existing fast-track-to-
+    # dispatch guarantee for anything urgent is unchanged.
+    INTAKE = "intake"
     DIAGNOSING = "diagnosing"
+    # A general question gets answered from `diagnose`'s RAG lookup with
+    # nothing further to do — no quote, no booking. Distinct from
+    # CONFIRMED (something was booked) and FAILED (something went wrong):
+    # this is a normal, successful end to a call that was never going to
+    # book anything in the first place.
+    ANSWERED = "answered"
     QUOTING = "quoting"
     CHECKING_AVAILABILITY = "checking_availability"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -82,14 +99,25 @@ class CallState(BaseModel):
 
     # Inputs this graph takes as GIVEN rather than solving itself — the
     # same scope boundary M3 drew around "who is calling" (not its job to
-    # resolve). `customer_question` stands in for the caller's turns,
-    # which M5's real-time voice path hasn't been built yet to supply
-    # turn-by-turn; `is_emergency` stands in for a future intent
-    # classifier. M4 owns the GRAPH mechanics around these inputs (state
-    # transitions, the HITL gate, idempotent side effects), not deciding
-    # what they are.
+    # resolve). `customer_question` holds THIS turn's raw utterance (M5's
+    # WebSocket handler overwrites it fresh every turn); `is_emergency` is
+    # a deterministic flag from the call setup, never an LLM judgment —
+    # M4 owns the GRAPH mechanics around these inputs (state transitions,
+    # the HITL gate, idempotent side effects), not deciding what they are.
     customer_question: str | None = None
     is_emergency: bool = False
+
+    # The INTAKE stage's own accumulated understanding (docs/adr/0022) —
+    # `collected_summary` is NOT the same as `customer_question`: the
+    # latter is only ever this turn's raw words, while this is the
+    # running, LLM-maintained understanding across however many intake
+    # turns it took. `intake_intent` drives routing after intake decides
+    # it has enough (general_inquiry/support_ticket go through diagnose;
+    # discovery_call skips straight to availability, no RAG or quote).
+    intake_turns: int = 0
+    collected_summary: str | None = None
+    intake_intent: str | None = None
+    pending_follow_up_question: str | None = None
 
     stage: CallStage = CallStage.GREETING
     # The actual transcript's cursor (M6, docs/adr/0014) — call_turns has

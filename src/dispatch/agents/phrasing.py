@@ -3,10 +3,11 @@ pure phrasing over already-decided facts, the same "LLM never makes an
 unvalidated decision" principle as M3's citation-grounded answers.
 
 By the time ANY `ainvoke()` call returns, `state.stage` is always exactly
-one of CONFIRMED, AWAITING_APPROVAL, or FAILED — every other stage is
-mid-flow and the graph keeps going past it within the same invocation
-(see `agents/graph.py`'s own routing). The prompt is written around
-exactly those three outcomes, not the full `CallStage` enum.
+one of CONFIRMED, AWAITING_APPROVAL, FAILED, ANSWERED, or INTAKE — every
+other stage is mid-flow and the graph keeps going past it within the same
+invocation (see `agents/graph.py`'s own routing). ANSWERED and INTAKE were
+added in docs/adr/0022; the prompt is written around all five outcomes,
+not the full `CallStage` enum.
 """
 
 from __future__ import annotations
@@ -29,6 +30,11 @@ def _facts_for_prompt(state: CallState) -> str:
     # traces back to caller/document content, so only that one line
     # gets wrapped, not the whole block (docs/adr/0015).
     lines = [f"stage: {state.stage.value}"]
+    if state.pending_follow_up_question:
+        # Only ever set while stage is INTAKE — the one fact that
+        # originates from the LLM's own generated text, not just
+        # structured data, so it gets the same wrapping as diagnosis.
+        lines.append(wrap_untrusted("follow_up_question", state.pending_follow_up_question))
     if state.diagnosis_summary:
         lines.append(wrap_untrusted("diagnosis", state.diagnosis_summary))
     if state.quoted_amount is not None:
@@ -58,7 +64,7 @@ def phrase_turn_response(
     approval wait), so the agent doesn't repeat itself identically or
     sound like it has no memory of what was just said moments ago.
     """
-    prompt = _registry.get("phrase_turn_response", version=4).render(
+    prompt = _registry.get("phrase_turn_response", version=5).render(
         facts=_facts_for_prompt(state),
         prior_turns=wrap_untrusted(
             "Earlier turns in this call", prior_turns_context or _NO_PRIOR_TURNS

@@ -13,6 +13,9 @@ from langgraph.graph import END
 from dispatch.agents.graph import (
     _route_after_approval,
     _route_after_availability,
+    _route_after_diagnose,
+    _route_after_greet,
+    _route_after_intake,
     _route_from_start,
     _route_to_end_if_failed,
 )
@@ -31,6 +34,7 @@ def test_route_from_start_resumes_at_the_stage_a_call_was_left_at() -> None:
     """
     for stage, expected_node in [
         (CallStage.GREETING, "greet"),
+        (CallStage.INTAKE, "intake"),
         (CallStage.DIAGNOSING, "diagnose"),
         (CallStage.QUOTING, "quote"),
         (CallStage.CHECKING_AVAILABILITY, "check_availability"),
@@ -43,6 +47,46 @@ def test_route_from_start_resumes_at_the_stage_a_call_was_left_at() -> None:
 def test_route_from_start_ends_immediately_for_a_finished_call() -> None:
     assert _route_from_start(_state(stage=CallStage.CONFIRMED)) == END
     assert _route_from_start(_state(stage=CallStage.FAILED)) == END
+    assert _route_from_start(_state(stage=CallStage.ANSWERED)) == END
+
+
+def test_route_after_greet_sends_emergencies_straight_to_diagnose() -> None:
+    """The fast-track guarantee intake must never regress (docs/adr/0022,
+    M9 Step B Q3) — `greet` itself decides the stage; this just proves
+    the routing function reads that decision correctly.
+    """
+    assert _route_after_greet(_state(stage=CallStage.DIAGNOSING)) == "diagnose"
+    assert _route_after_greet(_state(stage=CallStage.INTAKE)) == "intake"
+
+
+def test_route_after_intake_waits_when_still_gathering() -> None:
+    assert _route_after_intake(_state(stage=CallStage.INTAKE)) == END
+
+
+def test_route_after_intake_sends_discovery_calls_straight_to_availability() -> None:
+    """No diagnose, no quote for a free discovery-call booking (docs/adr/0022)."""
+    assert (
+        _route_after_intake(_state(stage=CallStage.CHECKING_AVAILABILITY)) == "check_availability"
+    )
+
+
+def test_route_after_intake_sends_everything_else_to_diagnose() -> None:
+    assert _route_after_intake(_state(stage=CallStage.DIAGNOSING)) == "diagnose"
+
+
+def test_route_after_diagnose_ends_on_answered_with_no_quote_or_booking() -> None:
+    """A general inquiry gets answered and the call is done — it must
+    never fall through to quoting or booking (docs/adr/0022).
+    """
+    assert _route_after_diagnose(_state(stage=CallStage.ANSWERED)) == END
+
+
+def test_route_after_diagnose_ends_on_failure() -> None:
+    assert _route_after_diagnose(_state(stage=CallStage.FAILED)) == END
+
+
+def test_route_after_diagnose_continues_to_quote_otherwise() -> None:
+    assert _route_after_diagnose(_state(stage=CallStage.QUOTING)) == "quote"
 
 
 def test_route_to_end_if_failed_distinguishes_failure_from_progress() -> None:

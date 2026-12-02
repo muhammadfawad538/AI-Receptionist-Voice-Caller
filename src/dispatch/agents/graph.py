@@ -54,6 +54,7 @@ def _traced(tracer: Langfuse | None, node_name: str, node_fn: _NodeFn) -> _NodeF
 
 _STAGE_TO_NODE: dict[CallStage, str] = {
     CallStage.GREETING: "greet",
+    CallStage.INTAKE: "intake",
     CallStage.DIAGNOSING: "diagnose",
     CallStage.QUOTING: "quote",
     CallStage.CHECKING_AVAILABILITY: "check_availability",
@@ -61,15 +62,45 @@ _STAGE_TO_NODE: dict[CallStage, str] = {
     CallStage.BOOKING: "book",
 }
 
+# Resuming an already-finished call has nothing left to do. ANSWERED
+# (docs/adr/0022) is a third successful-but-nothing-more-to-do outcome
+# alongside CONFIRMED/FAILED — a general question that's already been
+# answered, never going to book anything.
+_TERMINAL_STAGES = (CallStage.CONFIRMED, CallStage.FAILED, CallStage.ANSWERED)
+
 
 def _route_from_start(state: CallState) -> str:
     """Sends a fresh invocation to the node matching the call's CURRENT
-    stage — the resume mechanism. `CONFIRMED`/`FAILED` are terminal: an
-    invocation of an already-finished call has nothing left to do.
-    """
-    if state.stage in (CallStage.CONFIRMED, CallStage.FAILED):
+    stage — the resume mechanism."""
+    if state.stage in _TERMINAL_STAGES:
         return END
     return _STAGE_TO_NODE[state.stage]
+
+
+def _route_after_greet(state: CallState) -> str:
+    """`greet` already decided INTAKE vs DIAGNOSING (emergency fast-track,
+    docs/adr/0022) — same lookup `_route_from_start` uses to resume.
+    """
+    return _STAGE_TO_NODE[state.stage]
+
+
+def _route_after_intake(state: CallState) -> str:
+    """Three outcomes, all already decided by the `intake` node itself:
+    still gathering (stage unchanged, END — the next transcript resumes
+    here), enough for a free discovery-call booking (straight to
+    check_availability, no diagnose/quote), or enough for anything else
+    (normal diagnose path).
+    """
+    if state.stage == CallStage.INTAKE:
+        return END
+    return _STAGE_TO_NODE.get(state.stage, END)
+
+
+def _route_after_diagnose(state: CallState) -> str:
+    """FAILED and ANSWERED (docs/adr/0022) both mean nothing more to do;
+    anything else (QUOTING) continues to the quote node as before.
+    """
+    return END if state.stage in (CallStage.FAILED, CallStage.ANSWERED) else "quote"
 
 
 def _route_after_availability(state: CallState) -> str:
@@ -106,6 +137,7 @@ def build_call_graph(
     # identically either way (confirmed live before adding these).
     graph = StateGraph(CallState)
     graph.add_node("greet", _traced(tracer, "greet", nodes.greet))  # type: ignore[call-overload]
+    graph.add_node("intake", _traced(tracer, "intake", nodes.intake))  # type: ignore[call-overload]
     graph.add_node("diagnose", _traced(tracer, "diagnose", nodes.diagnose))  # type: ignore[call-overload]
     graph.add_node("quote", _traced(tracer, "quote", nodes.quote))  # type: ignore[call-overload]
     graph.add_node(
@@ -119,6 +151,7 @@ def build_call_graph(
         _route_from_start,
         {
             "greet": "greet",
+            "intake": "intake",
             "diagnose": "diagnose",
             "quote": "quote",
             "check_availability": "check_availability",
@@ -128,10 +161,15 @@ def build_call_graph(
         },
     )
 
-    graph.add_edge("greet", "diagnose")
     graph.add_conditional_edges(
-        "diagnose", _route_to_end_if_failed, {"continue": "quote", END: END}
+        "greet", _route_after_greet, {"intake": "intake", "diagnose": "diagnose"}
     )
+    graph.add_conditional_edges(
+        "intake",
+        _route_after_intake,
+        {"diagnose": "diagnose", "check_availability": "check_availability", END: END},
+    )
+    graph.add_conditional_edges("diagnose", _route_after_diagnose, {"quote": "quote", END: END})
     graph.add_conditional_edges(
         "quote", _route_to_end_if_failed, {"continue": "check_availability", END: END}
     )

@@ -1,8 +1,8 @@
-# Dispatch Agent — Voice AI Dispatcher for Home Services
+# Dispatch Agent — Voice AI Receptionist for an IT/Software Consultancy
 
-Production-grade portfolio project. A voice AI agent answers calls for HVAC and plumbing businesses: it diagnoses issues (RAG over manuals), quotes from a price book, books technicians, and routes high-impact actions (emergency dispatch, discounts) to a human approval gate.
+Production-grade portfolio project. A voice AI agent answers calls for an IT and software development consultancy: it has a multi-turn intake conversation to understand the caller, answers general questions (RAG over company docs), books free discovery calls, logs existing-client support tickets, quotes billable support work from a price book, and routes high-impact actions (critical-outage escalation, discounts) to a human approval gate. (Originally scoped for HVAC/plumbing dispatch — see docs/adr/0022 for the persona pivot. Internal naming — `Technician`, `Job`, `diagnose`, `PriceBookItem` — was deliberately left unchanged; it maps cleanly onto "specialist," "ticket/engagement," "triage," and "support-hour SKU" and renaming it would be pure churn with no behavioral value.)
 
-**Business problem:** trade businesses miss about 30% of calls after hours, and each missed call is a lost $300–5,000 job.
+**Business problem:** small service businesses miss calls outside office hours, and a missed call is either a lost new-client deal or a delayed response to an existing client's outage.
 
 ## Working rules (mandatory)
 1. **Teach first, then build.** Every module follows the `module-loop` skill: Concept & trade-offs → 2–3 check questions → small tickets → staff PR review (`staff-review` skill). Never skip ahead or write a module's code before its concept step is done and the user has answered.

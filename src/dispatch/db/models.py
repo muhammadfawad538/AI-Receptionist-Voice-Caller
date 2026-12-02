@@ -300,6 +300,11 @@ class CallTurn(Base, TimestampMixin, TenantScoped):
 class Job(Base, TimestampMixin, TenantScoped):
     """A service job created from a call: the diagnosed issue and quote,
     before it becomes a confirmed Booking.
+
+    `property_id` is nullable (docs/adr/0022): a physical service address
+    only makes sense for a business that dispatches to one — a discovery
+    call or support ticket for an IT/software client has no property at
+    all.
     """
 
     __tablename__ = "jobs"
@@ -309,7 +314,7 @@ class Job(Base, TimestampMixin, TenantScoped):
     )
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"), nullable=False)
     call_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("calls.id"), nullable=False)
-    property_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("properties.id"), nullable=False)
+    property_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("properties.id"))
     diagnosis_summary: Mapped[str | None]
     quoted_amount: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     status: Mapped[str] = mapped_column(default="draft")  # draft|quoted|booked|cancelled

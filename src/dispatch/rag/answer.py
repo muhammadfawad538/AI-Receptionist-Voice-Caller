@@ -68,7 +68,7 @@ async def answer_with_citations(
     messages = [
         Message(
             role=Role.USER,
-            content=_registry.get("answer_with_citations", version=3).render(
+            content=_registry.get("answer_with_citations", version=4).render(
                 query=wrap_untrusted("Customer's spoken question", query_text),
                 passages=_format_passages(candidates),
                 customer_context=wrap_untrusted(

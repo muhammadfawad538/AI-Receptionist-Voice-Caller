@@ -1,0 +1,16 @@
+Company Services FAQ
+
+What services do you offer?
+We provide custom web and mobile app development, AI and automation solutions, cloud and DevOps consulting, UI/UX design, and SaaS product development. Most engagements start with a free 20-30 minute discovery call with a solutions specialist to discuss project scope, timelines, and pricing.
+
+What are your business hours?
+Our team is available Monday through Friday, 9:00 AM to 6:00 PM. Outside those hours, calls are still answered and messages are routed to the right specialist for a follow-up the next business day.
+
+How does a discovery call work?
+A discovery call is a free, no-obligation 20-30 minute conversation with one of our solutions specialists. We'll ask about what you're looking to build or the problem you're trying to solve, give you a rough sense of approach and timeline, and outline next steps. There's no cost and no commitment required to book one.
+
+What if I'm an existing client with a problem?
+Existing clients can describe their issue in plain English — no error codes or technical jargon required. We'll log the details and have a specialist follow up, and anything affecting a live, already-deployed system in production is treated as urgent and escalated immediately to our on-call engineering team.
+
+Do you offer ongoing support after a project is delivered?
+Yes — ongoing support and maintenance can be arranged as part of any project, billed hourly or under a retainer, depending on what best fits the client's needs.

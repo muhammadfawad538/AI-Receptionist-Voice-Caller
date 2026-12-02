@@ -40,7 +40,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 _FIXTURES_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "fixtures" / "documents"
 _DIAGNOSTIC_QUESTION = (
-    "My furnace filter looks dirty and my energy bill went up, could that be related?"
+    "I'm an existing client and the app you built for us has started throwing errors "
+    "for our users since this morning — can someone help fix it?"
 )
 
 
@@ -104,13 +105,11 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]):
             session,
             embedder,
             tenant_id=tenant_id,
-            title="HVAC Seasonal Maintenance Checklist",
-            doc_type="guide",
-            equipment_type="furnace",
+            title="Company Services FAQ",
+            doc_type="faq",
             version="2026",
             effective_date=date.today() - timedelta(days=30),
-            raw_text=(_FIXTURES_DIR / "hvac_maintenance_checklist.txt").read_text(encoding="utf-8"),
-            source_url="https://www.energystar.gov/saveathome/heating-cooling/maintenance-checklist",
+            raw_text=(_FIXTURES_DIR / "it_company_faq.txt").read_text(encoding="utf-8"),
         )
 
         customer = Customer(
@@ -135,7 +134,7 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]):
         await session.flush()
 
         technician = Technician(
-            tenant_id=tenant_id, full_name="E2E Test Tech", skills=["hvac"], is_active=True
+            tenant_id=tenant_id, full_name="E2E Test Specialist", skills=["support"], is_active=True
         )
         session.add(technician)
         await session.flush()
@@ -153,9 +152,9 @@ async def seeded(session_factory: async_sessionmaker[AsyncSession]):
 
         price_item = PriceBookItem(
             tenant_id=tenant_id,
-            sku="HVAC-FILTER-16x20",
-            description="16x20 pleated furnace filter replacement",
-            unit_price="24.99",
+            sku="SUPPORT-HOUR",
+            description="One hour of existing-client technical support",
+            unit_price="150.00",
         )
         session.add(price_item)
         await session.flush()

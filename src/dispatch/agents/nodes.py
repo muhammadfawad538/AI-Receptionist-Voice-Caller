@@ -17,8 +17,12 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dispatch.agents.persistence import persist_call_state
-from dispatch.agents.schemas import NoMatchingPriceBookItemError, SelectedPriceBookItem
-from dispatch.agents.state import CallStage, CallState
+from dispatch.agents.schemas import (
+    IntakeAssessment,
+    NoMatchingPriceBookItemError,
+    SelectedPriceBookItem,
+)
+from dispatch.agents.state import MAX_INTAKE_TURNS, CallStage, CallState
 from dispatch.db.models import Job
 from dispatch.guardrails.injection import wrap_untrusted
 from dispatch.llm.gateway import Gateway
@@ -68,16 +72,88 @@ class CallNodes:
 
     async def greet(self, state: CallState) -> CallState:
         state.record_node_visit()
-        state.stage = CallStage.DIAGNOSING
+        # Emergencies skip intake entirely (docs/adr/0022, M9 Step B Q3) —
+        # straight to diagnosis with whatever was just said, same
+        # fast-track guarantee this already had before intake existed.
+        state.stage = CallStage.DIAGNOSING if state.is_emergency else CallStage.INTAKE
+        await persist_call_state(self._session, state)
+        return state
+
+    async def intake(self, state: CallState) -> CallState:
+        """Multi-turn clarification before committing to diagnose/quote/
+        book (docs/adr/0022). Runs once per turn the call spends in this
+        stage — `state.customer_question` is THIS turn's raw utterance;
+        `state.collected_summary` is the running understanding across
+        however many intake turns it took.
+
+        The turn cap (`MAX_INTAKE_TURNS`) is checked here, deterministically,
+        REGARDLESS of what the LLM thinks — a caller who stays vague no
+        matter how the question is rephrased still gets handed off, not
+        interrogated forever (M9 Step B Q1).
+        """
+        state.record_node_visit()
+        state.intake_turns += 1
+
+        state.record_llm_call()
+        prompt = _registry.get("classify_call_intent", version=2).render(
+            earlier_summary=state.collected_summary or "(nothing yet)",
+            latest_message=wrap_untrusted("Caller's message", state.customer_question or ""),
+        )
+        result = await self._gateway.generate_structured(
+            task_type=TaskType.CLASSIFY_CALL_INTENT,
+            messages=[Message(role=Role.USER, content=prompt)],
+            response_model=IntakeAssessment,
+        )
+
+        state.collected_summary = result.data.summary
+        state.intake_intent = result.data.intent
+        has_enough = result.data.has_enough_info or state.intake_turns >= MAX_INTAKE_TURNS
+
+        if not has_enough:
+            state.pending_follow_up_question = result.data.follow_up_question
+            # Set explicitly, not left implicit — every other node in
+            # this file sets `state.stage` on every branch it takes, and
+            # `_route_after_intake` depends on reading it here, not on
+            # whatever the caller happened to set before invoking this
+            # node. This invocation ends here (graph.py routes INTAKE
+            # straight to END); the NEXT transcript resumes exactly here.
+            state.stage = CallStage.INTAKE
+            await persist_call_state(self._session, state)
+            return state
+
+        state.pending_follow_up_question = None
+        state.customer_question = state.collected_summary
+
+        if state.intake_intent == "discovery_call":
+            # No diagnosis, no quote for a free discovery-call booking —
+            # RAG grounded in the company's OWN documents would have
+            # nothing relevant to say about a caller's novel project idea,
+            # and there's nothing to price. Create the Job directly and
+            # go straight to checking availability.
+            job = Job(
+                tenant_id=state.tenant_id,
+                call_id=state.call_id,
+                property_id=state.property_id,
+                diagnosis_summary=state.collected_summary,
+                status="draft",
+            )
+            self._session.add(job)
+            await self._session.flush()
+            state.job_id = job.id
+            state.diagnosis_summary = state.collected_summary
+            state.stage = CallStage.CHECKING_AVAILABILITY
+        else:
+            state.stage = CallStage.DIAGNOSING
+
         await persist_call_state(self._session, state)
         return state
 
     async def diagnose(self, state: CallState) -> CallState:
         state.record_node_visit()
 
-        if not state.customer_question or state.property_id is None:
+        if not state.customer_question:
             state.stage = CallStage.FAILED
-            state.failure_reason = "missing customer_question or property_id"
+            state.failure_reason = "missing customer_question"
             await persist_call_state(self._session, state)
             return state
 
@@ -98,9 +174,15 @@ class CallNodes:
 
         # Looked up BEFORE the answer is generated, not after (M6's own
         # Step B lesson, docs/adr/0014) — so it can actually inform the
-        # diagnosis, not just annotate one already reached.
-        customer_context = await load_property_memory(
-            self._session, state.tenant_id, state.property_id
+        # diagnosis, not just annotate one already reached. Skipped
+        # entirely when there's no property (docs/adr/0022 — an IT-client
+        # caller has no physical service address): calling it with
+        # `property_id=None` would match every OTHER property-less job in
+        # the tenant, not "nothing on file for this caller."
+        customer_context = (
+            await load_property_memory(self._session, state.tenant_id, state.property_id)
+            if state.property_id is not None
+            else None
         )
 
         state.record_llm_call()
@@ -120,7 +202,13 @@ class CallNodes:
 
         state.job_id = job.id
         state.diagnosis_summary = answer.answer
-        state.stage = CallStage.QUOTING
+        # A general question has nothing further to do — answered, no
+        # quote, no booking (docs/adr/0022). Anything else (a support
+        # ticket, or an emergency, which never sets intake_intent at all)
+        # proceeds to quoting exactly as before.
+        state.stage = (
+            CallStage.ANSWERED if state.intake_intent == "general_inquiry" else CallStage.QUOTING
+        )
         await persist_call_state(self._session, state)
         return state
 
@@ -137,7 +225,7 @@ class CallNodes:
             return state
 
         state.record_llm_call()
-        prompt = _registry.get("select_price_book_item", version=3).render(
+        prompt = _registry.get("select_price_book_item", version=4).render(
             diagnosis=wrap_untrusted("Diagnosed issue", state.diagnosis_summary or ""),
             price_book=_format_price_book(list(price_book)),
         )

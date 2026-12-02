@@ -61,7 +61,7 @@ async def _load_or_init_state(
     *,
     call_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    property_id: uuid.UUID,
+    property_id: uuid.UUID | None,
     is_emergency: bool,
     customer_question: str,
 ) -> CallState:
@@ -96,7 +96,7 @@ async def _run_turn(
     *,
     call_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    property_id: uuid.UUID,
+    property_id: uuid.UUID | None,
     is_emergency: bool,
     transcript_text: str,
     turn_id: str,
@@ -242,7 +242,7 @@ async def call_websocket(
     websocket: WebSocket,
     call_id: uuid.UUID,
     tenant_id: uuid.UUID,
-    property_id: uuid.UUID,
+    property_id: uuid.UUID | None = None,
     is_emergency: bool = False,
 ) -> None:
     session_factory = getattr(websocket.app.state, "session_factory", None)
