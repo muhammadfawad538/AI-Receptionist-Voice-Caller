@@ -28,8 +28,10 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from sqlalchemy import select
+
 from dispatch.config import get_settings
-from dispatch.db.models import AvailabilitySlot, PriceBookItem, Technician
+from dispatch.db.models import AvailabilitySlot, Document, PriceBookItem, Technician
 from dispatch.db.session import create_engine, create_session_factory
 from dispatch.db.tenant import tenant_session
 from dispatch.rag.embeddings import GeminiEmbeddingProvider
@@ -67,43 +69,89 @@ async def main() -> None:
 
     try:
         async with tenant_session(factory, args.tenant_id) as session:
-            session.add(
-                PriceBookItem(
-                    tenant_id=args.tenant_id,
-                    sku="SUPPORT-HOUR",
-                    description="One hour of existing-client technical support",
-                    unit_price=Decimal("150.00"),
+            # Idempotent on the one-off rows (price item, technician,
+            # document) — this script gets re-run to top up availability
+            # slots (see below) without piling up duplicate technicians/
+            # price items/re-ingested FAQ chunks every time.
+            existing_price_item = (
+                await session.execute(
+                    select(PriceBookItem).where(
+                        PriceBookItem.tenant_id == args.tenant_id,
+                        PriceBookItem.sku == "SUPPORT-HOUR",
+                    )
                 )
-            )
-
-            technician = Technician(
-                tenant_id=args.tenant_id,
-                full_name="Demo Specialist",
-                skills=["support"],
-                service_zones=["remote"],
-            )
-            session.add(technician)
-            await session.flush()
-
-            session.add(
-                AvailabilitySlot(
-                    tenant_id=args.tenant_id,
-                    technician_id=technician.id,
-                    starts_at=datetime.now(UTC) + timedelta(hours=2),
-                    ends_at=datetime.now(UTC) + timedelta(hours=3),
+            ).scalar_one_or_none()
+            if existing_price_item is None:
+                session.add(
+                    PriceBookItem(
+                        tenant_id=args.tenant_id,
+                        sku="SUPPORT-HOUR",
+                        description="One hour of existing-client technical support",
+                        unit_price=Decimal("150.00"),
+                    )
                 )
-            )
 
-            await ingest_document(
-                session,
-                embedder,
-                tenant_id=args.tenant_id,
-                title="Company Services FAQ",
-                doc_type="faq",
-                version="1",
-                effective_date=date.today(),
-                raw_text=_DOCUMENT_PATH.read_text(encoding="utf-8"),
+            technician = (
+                (
+                    await session.execute(
+                        select(Technician).where(
+                            Technician.tenant_id == args.tenant_id,
+                            Technician.full_name == "Demo Specialist",
+                        )
+                    )
+                )
+                .scalars()
+                .first()
             )
+            if technician is None:
+                technician = Technician(
+                    tenant_id=args.tenant_id,
+                    full_name="Demo Specialist",
+                    skills=["support"],
+                    service_zones=["remote"],
+                )
+                session.add(technician)
+                await session.flush()
+
+            # Several slots, not one — a single slot gets consumed by the
+            # FIRST successful booking a demo/interview call makes, after
+            # which every later call (including this same scenario tried
+            # again) correctly reports "no availability" since there
+            # really is none left. Spread across the next few days so
+            # re-running this script later still adds slots that don't
+            # immediately collide with whatever's already booked.
+            now = datetime.now(UTC)
+            for day_offset in range(1, 8):
+                for hour in (10, 14):
+                    starts_at = now + timedelta(days=day_offset, hours=hour)
+                    session.add(
+                        AvailabilitySlot(
+                            tenant_id=args.tenant_id,
+                            technician_id=technician.id,
+                            starts_at=starts_at,
+                            ends_at=starts_at + timedelta(hours=1),
+                        )
+                    )
+
+            existing_doc = (
+                await session.execute(
+                    select(Document).where(
+                        Document.tenant_id == args.tenant_id,
+                        Document.title == "Company Services FAQ",
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_doc is None:
+                await ingest_document(
+                    session,
+                    embedder,
+                    tenant_id=args.tenant_id,
+                    title="Company Services FAQ",
+                    doc_type="faq",
+                    version="1",
+                    effective_date=date.today(),
+                    raw_text=_DOCUMENT_PATH.read_text(encoding="utf-8"),
+                )
 
         print(f"Seeded demo data for tenant {args.tenant_id}.")
         print("No property_id is needed for this persona — leave that field blank on call.html.")
